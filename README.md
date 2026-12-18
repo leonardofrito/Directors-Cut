@@ -6,35 +6,44 @@
 
 Create characters, props and locations, then bring them together in reference-driven video. Director’s Cut connects to your own ComfyUI and uses **Qwen-Image 2.1**, **MiniMax H3 REF2VA** and the official **Comfy SDK**.
 
-## Latest source
-
-[Download the current source](https://github.com/leonardofrito/Directors-Cut/archive/refs/heads/main.zip) for the updated studio, asset folders, Motion, Audio, Pi-H3, upscale options and MCP tools. Extract the ZIP and run setup.bat on Windows or bash setup.sh on macOS/Linux. The packaged downloads below are the older rc.9 release.
-
-Settings > Connection > Generation failsafe defaults to 30 minutes per generation. Set a limit from 1 to 180 minutes. Waiting in the queue does not count. Keep the studio server running. If cancellation cannot be confirmed, check the ComfyUI queue.
-
 ## Download
 
-[**Download for Windows — 0.1.0-rc.9**](https://github.com/leonardofrito/Directors-Cut/releases/download/v0.1.0-rc.9/DirectorsCut-0.1.0-rc.9-windows-x64.exe) · [All release files](https://github.com/leonardofrito/Directors-Cut/releases/tag/v0.1.0-rc.9)
+[Source archive (.tar.xz)](https://github.com/leonardofrito/Directors-Cut/releases/download/v0.1.0-rc.10/DirectorsCut-0.1.0-rc.10-source.tar.xz)
+
+[**Download for Windows — 0.1.0-rc.10**](https://github.com/leonardofrito/Directors-Cut/releases/download/v0.1.0-rc.10/DirectorsCut-0.1.0-rc.10-windows-x64.exe) · [All release files](https://github.com/leonardofrito/Directors-Cut/releases/tag/v0.1.0-rc.10)
 
 | Platform | Available download |
 | --- | --- |
-| Windows x64 | [Download the EXE](https://github.com/leonardofrito/Directors-Cut/releases/download/v0.1.0-rc.9/DirectorsCut-0.1.0-rc.9-windows-x64.exe) — Python included |
-| macOS | [Download the source package](https://github.com/leonardofrito/Directors-Cut/releases/download/v0.1.0-rc.9/DirectorsCut-0.1.0-rc.9-source.zip) — native app not published yet |
-| Linux | [Download the source package](https://github.com/leonardofrito/Directors-Cut/releases/download/v0.1.0-rc.9/DirectorsCut-0.1.0-rc.9-source.zip) — native executable not published yet |
+| Windows x64 | [Download the EXE](https://github.com/leonardofrito/Directors-Cut/releases/download/v0.1.0-rc.10/DirectorsCut-0.1.0-rc.10-windows-x64.exe) — Python included |
+| macOS | [Download the source package](https://github.com/leonardofrito/Directors-Cut/releases/download/v0.1.0-rc.10/DirectorsCut-0.1.0-rc.10-source.zip) — native app not published yet |
+| Linux | [Download the source package](https://github.com/leonardofrito/Directors-Cut/releases/download/v0.1.0-rc.10/DirectorsCut-0.1.0-rc.10-source.zip) — native executable not published yet |
 
-[Quick Start](packaging/QUICKSTART.md) · [Release notes](https://github.com/leonardofrito/Directors-Cut/releases/tag/v0.1.0-rc.9)
+[Quick Start](packaging/QUICKSTART.md) · [Release notes](https://github.com/leonardofrito/Directors-Cut/releases/tag/v0.1.0-rc.10)
 
 A compatible ComfyUI installation and model files are required separately. The current Windows build is an unsigned release candidate.
 
-## Current source
+## What's new in rc.10
 
-Release rc.9 includes Asset Creation, Director’s Cut and Second Take character replacement with per-cut revisions. Second Take includes Motion Transfer, Character Swap 1 and Character Swap 2, with automatic downloads for missing adapters. Prompt enhancement is optional. [Second Take guide](docs/second-take.md).
+### Pi-H3 video
+- Choose a two-step or four-step Pi-H3 DWD pass with MiniMax H3 Base Ref2VA INT8. Select the matching adapter and use a GPU with at least 12 GB of VRAM. Turn Pi-H3 off to use the standard recipe.
+- Review a draft before rendering the final resolution. Reuse cached latents when available or upscale a selected take with RTX or ReCaVSR.
 
-## Bank of Ideas demo
+### Audio studio
+- **Create voice** turns a description of tone, accent and delivery into spoken dialogue.
+- **Clone voice** reads new lines in a saved or uploaded voice. Start with 5–25 seconds of clean speech.
+- **Voice swap** replaces the voice in an audio file or video. Save voices for reuse and preview results in the studio. Only use voices you have permission to use.
 
-Open **Projects → Bank of Ideas** to load the bundled example: 14 approved shots and 12 image references in a separate editable project. Model weights are separate; every generation requires your click.
+### Motion and Character Swap
+- New edits use **TARA Motion Edit** exclusively. The separate Character Swap 1 and Character Swap 2 modes have been removed from the editor.
+- Start from an uploaded clip or a completed take. Select a range, add character references and describe what should change. TARA works directly from the clip without an initial person detection pass.
+- Review individual cuts and regenerate the ones that need work. Keep the source audio or apply a replacement soundtrack.
 
-Use **Edit Timeline** to arrange and trim clips on V1/V2 and A1/A2, preview the edit, and export MP4 or a DaVinci Resolve timeline. [Sequence and example guide](docs/sequence-and-examples.md).
+### Assets, controls and reliability
+- Organize assets into projects and folders, import local images and insert references as @mentions. Switch models and LoRAs from the quick picker.
+- Settings → Connection now includes a generation failsafe. It starts enabled at 30 minutes and adjusts from 1 to 180 minutes. Each generation gets its own limit. Queue wait time is excluded. Check ComfyUI if the studio cannot confirm cancellation.
+- MCP tools support asset imports, study references and Pi-H3 settings. The model catalog includes optional acceleration and upscale files. Qwen Image 2.1 Lightning is available through a manual link.
+
+[Motion guide](docs/second-take.md) · [Release notes](packaging/RELEASE-NOTES.md)
 
 ## What you can make
 

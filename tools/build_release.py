@@ -101,13 +101,23 @@ def source_archive():
             if not (STAGE/'docs'/name).is_file():archive.write(ROOT/'docs'/name,'docs/'+name)
         for name in ['directors-cut-banner.png','directors-cut-assets.png','directors-cut-video.png']:
             archive.write(ROOT/'docs/images'/name,'docs/images/'+name)
-        for name in ['test_core.py','test_engine_connection.py','test_model_downloads.py','test_selflift_setup.py','test_release.py','test_windows_signing.py','test_library_batches.py','test_swap_cuts.py']:
+        for name in ['test_core.py','test_engine_connection.py','test_model_downloads.py','test_selflift_setup.py','test_release.py','test_windows_signing.py','test_library_batches.py','test_swap_cuts.py','test_audio_media.py','test_generation_failsafe.py','test_motion_upload.py','test_queue.py','test_studio_library.py']:
             path=ROOT/'tests'/name
             if path.exists():archive.write(path,'tests/'+name)
         for path in (ROOT/'packaging').glob('*'):
             if path.is_file():archive.write(path,'packaging/'+path.name)
         for path in (ROOT/'.github/workflows').glob('*.yml'):archive.write(path,'.github/workflows/'+path.name)
     return target
+
+def source_xz(source):
+    import tarfile
+    with zipfile.ZipFile(source) as src, tarfile.open(source.with_suffix('.tar.xz'), 'w:xz', preset=3) as dest:
+        for entry in src.infolist():
+            item = tarfile.TarInfo(f'DirectorsCut-{VERSION}/' + entry.filename)
+            item.size = entry.file_size
+            item.mode = 0o755 if entry.filename.endswith('.sh') else 0o644
+            with src.open(entry) as data:
+                dest.addfile(item, data)
 
 def checksums():
     values=[]
@@ -152,6 +162,6 @@ def main():
             app=OUTPUT/(name+'.app');subprocess.run(['ditto','-c','-k','--sequesterRsrc','--keepParent',str(app),str(OUTPUT/(name+'.zip'))],check=True)
     if args.source_only and args.require_windows_signing:
         sign_windows(OUTPUT/f'DirectorsCut-{VERSION}-windows-x64.exe',required=True,verify_only=True)
-    source=source_archive();shutil.copy2(ROOT/'packaging/QUICKSTART.md',OUTPUT/'START-HERE.md');shutil.copy2(ROOT/'packaging/RELEASE-NOTES.md',OUTPUT/'RELEASE-NOTES.md');windows_archive();checksums()
+    source=source_archive();source_xz(source);shutil.copy2(ROOT/'packaging/QUICKSTART.md',OUTPUT/'START-HERE.md');shutil.copy2(ROOT/'packaging/RELEASE-NOTES.md',OUTPUT/'RELEASE-NOTES.md');windows_archive();checksums()
     print('Release artifacts:',OUTPUT);print('Source:',source)
 if __name__=='__main__':main()

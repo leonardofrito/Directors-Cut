@@ -124,7 +124,13 @@ async def attach_image(request, store):
     ids=shot.get('upload_reference_ids',[])
     if len(ids)+len(shot.get('reference_ids',[]))>=10:raise ValueError('Use up to 10 reference images.')
     ident=uuid.uuid4().hex;file=f'references/{ident}.png';path=store.file(project['id'],file);path.parent.mkdir(parents=True,exist_ok=True);image.save(path,'PNG')
-    ref=dict(id=ident,file=file,thumbnail=file,name=name,handle='upload_'+ident,kind='prop',reference_role=role,reference_instruction=ROLES[role])
+    # Keep an existing mention stable when other references are removed.
+    used = {a['handle'] for group in ('assets','archived_assets','reference_images') for a in project.get(group, [])}
+    prefix = 'ref' if role == 'reference' else role
+    index = 1
+    while f'{prefix}{index}' in used:
+        index += 1
+    ref=dict(id=ident,file=file,thumbnail=file,name=name,handle=f'{prefix}{index}',kind='prop',reference_role=role,reference_instruction=ROLES[role])
     project.setdefault('reference_images',[]).append(ref);shot['upload_reference_ids']=[*ids,ident];store.save(project)
     return project
 

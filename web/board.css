@@ -277,6 +277,12 @@ body[data-studio-app="second-take"] .board-tile.is-approved{outline:2px solid va
 .video-family-tabs>button{flex:1;min-width:0}
 .video-family-tabs>button[aria-pressed=true]{background:var(--accent,#c4d411)!important;color:#10120b!important}
 #video-choose-mode{display:none}
+.board-generate-final{position:absolute;top:10px!important;right:10px!important;z-index:7;width:34px;height:34px;display:grid;place-items:center;padding:7px!important;border:1px solid #ffffff35!important;border-radius:9px;background:#0d0d0de6!important;color:var(--text)!important;opacity:0;transform:none!important;transition:opacity .15s}
+.board-generate-final svg{width:18px;height:18px}
+.board-tile:hover .board-generate-final,.board-tile:focus-within .board-generate-final{opacity:1}
+.board-tile:has(.board-generate-final) .board-card-download,.board-tile:has(.board-generate-final) .board-swap-download{right:86px!important}
+.board-tile.selection-mode .board-generate-final{pointer-events:none;opacity:0!important}
+@media(hover:none){.board-generate-final{opacity:1}}
 body[data-studio-app=second-take] #video-choose-mode{display:flex;align-items:center;justify-content:center;min-width:40px;height:34px!important;min-height:34px!important;padding:5px 9px!important}
 .board-tile-error{position:absolute;left:10px;right:10px;bottom:10px;z-index:4;margin:0;padding:8px 10px;background:#17110fec;border:1px solid #c17b5c55;border-radius:8px;color:#ead4c9;font-size:12px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;pointer-events:none}
 .clip-cut-markers{position:absolute;inset:0;pointer-events:none;z-index:3}

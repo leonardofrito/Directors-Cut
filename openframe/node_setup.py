@@ -70,7 +70,7 @@ class NodeSetup:
         allowed={p['id'] for p in PACKS}
         if not isinstance(ids,list) or any(not isinstance(x,str) or x not in allowed for x in ids):raise ValueError('Choose nodes from the app catalog.')
         root,_=engine_paths()
-        if all(installed_directory(root,p) for p in PACKS if p['id'] in ids):
+        if 'recavsr' not in ids and all(installed_directory(root,p) for p in PACKS if p['id'] in ids):
             self.job={'status':'complete','message':'Selected node packs are already on disk. Start/restart ComfyUI if they are not loaded.'};return self.job
         await self.ensure_idle()
         self.job={'status':'queued','message':'Preparing required nodes…'}
@@ -90,7 +90,13 @@ class NodeSetup:
                     # Protect the engine's current numerical stack while pip resolves node requirements.
                     freeze="import importlib.metadata as m; print('\\n'.join(d.metadata['Name']+'=='+d.version for d in m.distributions() if d.metadata['Name'].lower() in ('torch','torchvision','torchaudio','numpy')))"
                     for pack in PACKS:
-                        if pack['id'] not in ids or installed_directory(root,pack):continue
+                        if pack['id'] not in ids:continue
+                        existing=installed_directory(root,pack)
+                        if pack['id']=='recavsr':
+                            from .recavsr_setup import install_dependencies
+                            self.job={'status':'installing','message':'Preparing ReCaVSR Python dependencies…','pack':pack['id']}
+                            await install_dependencies(self,root,python,log)
+                        if existing:continue
                         self.job={'status':'installing','message':'Installing '+pack['folder'],'pack':pack['id']}
                         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as session:
                             async with session.get(pack['url']) as response:
@@ -100,7 +106,7 @@ class NodeSetup:
                         with tempfile.TemporaryDirectory(prefix='.directorscut-',dir=folder) as stage:
                             stage=Path(stage);payload=stage/'pack';payload.mkdir();unpack(data,payload)
                             requirements=payload/'requirements.txt'
-                            if requirements.is_file():
+                            if requirements.is_file() and pack['id']!='recavsr':
                                 process=await asyncio.create_subprocess_exec(str(python),'-I','-c',freeze,stdout=asyncio.subprocess.PIPE,stderr=log,**({'creationflags':0x08000000} if os.name=='nt' else {}))
                                 output,_=await asyncio.wait_for(process.communicate(),30)
                                 if process.returncode:raise ValueError('Could not inspect the ComfyUI Python environment.')
@@ -120,7 +126,7 @@ async def describe(request):
 
 async def save(request):
     data=await request.json();automatic=data.get('automatic');optional=data.get('optional',[])
-    if not isinstance(automatic,bool) or not isinstance(optional,list) or any(not isinstance(x,str) or x not in ('gguf','vsa','selflift','bfs-h3') for x in optional):raise ValueError('Invalid automatic node setup settings.')
+    if not isinstance(automatic,bool) or not isinstance(optional,list) or any(not isinstance(x,str) or x not in ('gguf','vsa','selflift','bfs-h3','recavsr') for x in optional):raise ValueError('Invalid automatic node setup settings.')
     write_json(PREFS,{'automatic':automatic,'optional':list(dict.fromkeys(optional))});return web.json_response(preferences())
 
 async def install(request):

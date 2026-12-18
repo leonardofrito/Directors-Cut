@@ -300,7 +300,6 @@
   });
   $('project-picker').onclick=()=>safe(async()=>{await projectList();$('projects-search').value='';drawProjects();$('projects-dialog').showModal();$('projects-search').focus();});
   $('projects-close').onclick=()=>$('projects-dialog').close();$('projects-search').oninput=drawProjects;
-  $('open-bank-example').onclick=()=>safe(async()=>{const result=await api('/examples/bank-of-ideas/open','POST',{});$('projects-dialog').close();await projectList();await openProject(result.id);});
   $('projects-new').onclick=()=>{$('projects-dialog').close();$('new-project').click();};
   window.DirectorLibrary={downloadSelectedFiles,previewSequence:()=>safe(()=>DirectorTimeline.previewFinal()),exportSequence,get tab(){return tab;},setTab,syncCounts,renderShots,prepareSelection,addAssetSelector,get selectionStamp(){return [selecting,[...selectedShots]];},selectAsset(id){if(!selecting)return false;toggleShot(id);return true;},setProjects(value){projects=value;if($('projects-dialog').open)drawProjects();}};
 })();

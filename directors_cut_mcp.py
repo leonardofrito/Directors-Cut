@@ -14,7 +14,7 @@ from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import ToolAnnotations, TextContent, ImageContent
 from openframe.prompt_guides import GUIDES, guide_text, runtime_guidance, prompt_strategy, image_settings_example
 from openframe.provider import image_prompt_parts
-from openframe.assets import resolve_references, edit_reference
+from openframe.assets import KINDS, MAX_UPLOAD, resolve_references, edit_reference
 from openframe.characters import MULTI_TRAITS, EXCLUSIVE_TRAITS
 from openframe import reference_uploads
 
@@ -30,6 +30,8 @@ mcp = FastMCP("Director's Cut", host='127.0.0.1', port=7861, instructions=(
     'For H3 use detailed, feasible REF2VA action/camera/cut/audio direction and stable subject roles; never use the base/I2VA guide. '
     'For Qwen edits use short imperative changes and preserve only unaffected attributes. '
     'Preserve unusual anatomy, invisibility and exact dialogue. Use @handles; the studio binds reference tags. '
+    'Use import_asset to register a local character, location or prop image as a reusable Library reference. '
+    'For Pi-H3 DWD set pi_h3_steps to 2 or 4 with update_study; it selects Base Ref2VA. Use 0 to turn it off. '
     'Only queue GPU work when the user asks for generation. Do not generate previews to test UI. '
     'Use request_id to avoid duplicate submissions. Check status instead of polling rapidly. '
     'The host assistant writes prompts; this server has no GPT/Claude API dependency.'))
@@ -41,13 +43,29 @@ def ident(value):
     return value
 
 
-async def request(method, path, payload=None, base=BASE):
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as session:
-        async with session.request(method, base+path, json=payload) as response:
+async def request(method, path, payload=None, base=BASE, *, form=None):
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60 if form is not None else 120)) as session:
+        async with session.request(method, base+path, json=payload, data=form) as response:
             data = await response.json()
             if response.status >= 400:
                 raise ValueError(data.get('error', 'Studio request failed.'))
             return data
+
+
+def image_upload(image_path):
+    path = Path(image_path)
+    if not path.is_absolute() or path.suffix.lower() not in ('.png', '.jpg', '.jpeg', '.jfif', '.webp'):
+        raise ValueError('Choose an absolute PNG/JPEG/JFIF/WebP image path.')
+    try:
+        with path.open('rb') as image:
+            content = image.read(MAX_UPLOAD + 1)
+    except OSError as exc:
+        raise ValueError('Choose an existing local image up to 32 MB.') from exc
+    if not content or len(content) > MAX_UPLOAD:
+        raise ValueError('Choose an existing local image up to 32 MB.')
+    form = aiohttp.FormData()
+    form.add_field('image', content, filename=path.name)
+    return path, form
 
 
 async def project_data(project_id):
@@ -143,11 +161,22 @@ async def create_study(project_id: str, title: str, mode: str='asset', asset_kin
 
 @mcp.tool(annotations=WRITE)
 async def update_study(project_id: str, study_id: str, settings: dict) -> dict:
-    """Update prompt/settings without generating. Keep @handles in prompts. For Qwen prefer a short prompt plus character_traits/location_traits/prop_traits from get_image_presets; no verbose rewrite needed. Call preview_image_prompt to inspect assembly without generation. Set prompt_enhancer=false for this baseline."""
-    allowed={'title','prompt','ratio','megapixels','duration','video_preset','video_direction','selflift','model_files','model_format','reference_ids','upload_reference_ids','prompt_enhancer','enhancer_model','seed','steps','loras','asset_kind','character_traits','location_traits','prop_traits','style','camera','lens_type','sensor','focal_length','f_stop','lighting','light_color','light_notes','film','grade','workflow_id','edit_source','edit_preset'}
+    """Save settings without generating. For video set pi_h3_steps to 2 or 4 for Base Pi-H3 DWD, or 0 to turn it off. Use steps for image studies. Pass Library asset IDs in reference_ids and keep @handles in prompts. For Qwen use a short prompt with presets from get_image_presets and prompt_enhancer=false; preview_image_prompt shows the assembled text."""
+    allowed={'title','prompt','ratio','megapixels','duration','video_preset','pi_h3_steps','video_direction','selflift','model_files','model_format','reference_ids','upload_reference_ids','prompt_enhancer','enhancer_model','seed','steps','loras','asset_kind','character_traits','location_traits','prop_traits','style','camera','lens_type','sensor','focal_length','f_stop','lighting','light_color','light_notes','film','grade','workflow_id','edit_source','edit_preset'}
     if set(settings)-allowed:
         raise ValueError('Unsupported setting: '+', '.join(set(settings)-allowed))
     study=await study_data(project_id,study_id)
+    settings = dict(settings)
+    if 'pi_h3_steps' in settings and study.get('mode') != 'video':
+        raise ValueError('Pi-H3 is available for video studies.')
+    if study.get('mode') == 'video':
+        if settings.get('pi_h3_steps') in (2, 4):
+            settings.setdefault('video_preset', 'original')
+        if 'video_preset' in settings and settings['video_preset'] != study.get('video_preset'):
+            shared = {key: value for key, value in study.get('model_files', {}).items() if key in ('119', '120', '128')}
+            settings.setdefault('model_files', shared)
+            if settings['video_preset'] != 'original':
+                settings.setdefault('pi_h3_steps', 0)
     result=await request('PUT',f'/api/projects/{ident(project_id)}/shots/{ident(study_id)}',{**study,**settings})
     return {k:v for k,v in result.items() if k!='drafts'}
 
@@ -177,6 +206,19 @@ async def save_asset(project_id: str, study_id: str, take_id: str, name: str) ->
     return await request('POST',f'/api/projects/{ident(project_id)}/assets',dict(shot_id=ident(study_id),draft_id=ident(take_id),name=name,kind=study.get('asset_kind','character'),save_action='overwrite'))
 
 
+@mcp.tool(annotations=WRITE)
+async def import_asset(project_id: str, image_path: str, name: str = '', kind: str = 'character', description: str = '') -> dict:
+    """Import a local PNG/JPEG/JFIF/WebP into this project's Library without running a model. Use kind character, prop, or location (background). The absolute path is on the MCP server's machine. Use the returned id in reference_ids and @handle in prompts."""
+    project_id = ident(project_id)
+    if kind not in KINDS:
+        raise ValueError('Choose character, prop or location.')
+    path, form = image_upload(image_path)
+    form.add_field('name', name.strip() or path.stem)
+    form.add_field('kind', kind)
+    form.add_field('description', description)
+    return await request('POST', f'/api/projects/{project_id}/assets', form=form)
+
+
 @mcp.tool(annotations=READ)
 async def view_asset(project_id: str, asset_id: str) -> Image:
     """Return an asset reference thumbnail to the host vision model. No GPU generation; only call when visual analysis is useful."""
@@ -192,19 +234,13 @@ async def view_asset(project_id: str, asset_id: str) -> Image:
 
 @mcp.tool(annotations=WRITE)
 async def attach_reference(project_id: str, study_id: str, image_path: str, role: str='wardrobe') -> dict:
-    """Upload an existing local image to an asset study. Roles: wardrobe, identity, hair, style, background, prop. No Library asset or GPU generation. Paths refer to the MCP server's machine."""
+    """Upload a role-specific image to an asset study. Roles: wardrobe, identity, hair, style, background, prop. Use import_asset for reusable Library references. Paths refer to the MCP server's machine."""
     if role not in ('wardrobe','identity','hair','style','background','prop'):
         raise ValueError('Choose a supported reference role.')
-    path=Path(image_path)
-    if not path.is_absolute() or path.suffix.lower() not in ('.png','.jpg','.jpeg','.webp'):
-        raise ValueError('Choose an absolute PNG/JPEG/WebP image path.')
-    if not path.is_file() or path.stat().st_size>32*1024*1024:
-        raise ValueError('Choose an existing image up to 32 MB.')
-    data=aiohttp.FormData();data.add_field('image',path.read_bytes(),filename=path.name);data.add_field('role',role)
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as session:
-        async with session.post(f'{BASE}/api/projects/{ident(project_id)}/shots/{ident(study_id)}/references',data=data) as response:
-            result=await response.json()
-            if response.status>=400:raise ValueError(result.get('error','Reference upload failed.'))
+    endpoint=f'/api/projects/{ident(project_id)}/shots/{ident(study_id)}/references'
+    _, form = image_upload(image_path)
+    form.add_field('role', role)
+    result=await request('POST',endpoint,form=form)
     study=next(s for s in result['shots'] if s['id']==study_id)
     return dict(study_id=study_id,upload_reference_ids=study.get('upload_reference_ids',[]))
 

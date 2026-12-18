@@ -14,11 +14,14 @@ def model_root():
 
 def destination(row,root=None):
  root=Path(root or model_root()).resolve();folder=root/row['folder'];target=(folder/row['filename']).resolve()
- if not target.is_relative_to(folder.resolve()) or Path(row['filename']).name!=row['filename'] or row['folder'] not in ('diffusion_models','text_encoders','vae','loras','checkpoints'):
+ if not target.is_relative_to(folder.resolve()) or Path(row['filename']).name!=row['filename'] or row['folder'] not in ('diffusion_models','text_encoders','vae','loras','checkpoints','recavsr'):
   raise ValueError('Invalid model destination.')
  return target
 
 def installed(row,nodes):
+ if row['folder']=='recavsr':
+  from .recavsr import files
+  return next((f for f in files(nodes) if f.replace('\\','/').rsplit('/',1)[-1]==row['filename']),'')
  kind,field={'diffusion_models':('UNETLoader','unet_name'),'text_encoders':('CLIPLoader','clip_name'),'vae':('VAELoader','vae_name'),'loras':('LoraLoaderModelOnly','lora_name'),'checkpoints':('CheckpointLoaderSimple','ckpt_name')}[row['folder']]
  files=names(nodes,kind,field)
  if row['folder']=='diffusion_models':files+=names(nodes,'UnetLoaderGGUF',field)
@@ -36,7 +39,7 @@ class ModelDownloads:
    try:
     path=destination(row);local=path.is_file() and path.stat().st_size==row['size']
    except ValueError:local=False
-   
+
    try:model_root();download_error=''
    except ValueError as exc:download_error=str(exc)
    dependencies=row.get('dependencies',[])

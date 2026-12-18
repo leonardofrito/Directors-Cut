@@ -369,7 +369,7 @@
       "window_seconds": 0.2,
       "falloff_seconds": 0.25,
       "max_penalty": 6.0,
-      "attention_backend": "comfy kitchen (experimental)",
+      "attention_backend": "flash partitions (no compile)",
       "structure_guidance": 1.0,
       "structure_sigma_min": 0.0
     }

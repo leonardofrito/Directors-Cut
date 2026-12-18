@@ -9,21 +9,20 @@
       result[row.node]=row.options.includes(saved[row.node])?saved[row.node]:preferred||row.default;
     }return result;
   }
-  const modes=()=>config?.second_take?.modes||[
-    {id:'motion',code:'M',label:'Motion Transfer',lora:'minimax_h3_motion_transfer_tara_v1.0_ref2va.safetensors'},
-    {id:'character-1',code:'C1',label:'Character Swap 1',lora:'h3_character_swap_v1.5.safetensors'},
-    {id:'character-2',code:'C2',label:'Character Swap 2',lora:'minimax_h3_character_swap_v1.1_ref2va_fro.safetensors'}];
+  const modes=()=>[{id:'motion',code:'TARA',label:'TARA Motion Edit',lora:'minimax_h3_motion_transfer_tara_v1.0_ref2va.safetensors'}];
   const currentMode=()=>modes().find(m=>m.id===state.swap_mode)||modes()[0];
-  function modeChoices(menu){for(const row of modes()){const option=button(row.label,'generation-choice',()=>{state.swap_mode=row.id;document.getElementById('video-mode-value').textContent=row.code;document.getElementById('video-choose-mode').title=row.label;change();DirectorVideo.closeChoices();});option.setAttribute('aria-pressed',String(currentMode().id===row.id));menu.append(option);}}
-  function load(s){state={swap_cuts_reviewed:Boolean(s.swap_cuts_reviewed),swap_cut_candidates:structuredClone(s.swap_cut_candidates||[]),swap_cut_review_start:s.swap_cut_review_start??null,swap_cut_review_end:s.swap_cut_review_end??null,swap_mode:s.swap_mode||modes().find(m=>m.id!=='motion'&&s.loras?.some(l=>l.name===m.lora))?.id||'motion',swap_source_id:s.swap_source_id||'',swap_full_duration:s.swap_full_duration!==false,swap_start:s.swap_start||0,swap_end:s.swap_end||5,
+  function load(s){state={swap_cuts_reviewed:Boolean(s.swap_cuts_reviewed),swap_cut_candidates:structuredClone(s.swap_cut_candidates||[]),swap_cut_review_start:s.swap_cut_review_start??null,swap_cut_review_end:s.swap_cut_review_end??null,swap_mode:'motion',swap_source_id:s.swap_source_id||'',swap_full_duration:s.swap_full_duration!==false,swap_start:s.swap_start||0,swap_end:s.swap_end||5,
     reference_ids:(s.reference_ids||[]).filter((_,i)=>s.swap_roles?.[i]!=='background'),swap_roles:(s.swap_roles||((s.reference_ids||[]).map((_,i)=>i?'accessory':'character'))).filter(r=>r!=='background'),
     swap_ignored_people:[...(s.swap_ignored_people||[])],swap_analysis_id:'',swap_people_map:{},swap_neutralize:false,swap_direction_enabled:Boolean(s.swap_direction_enabled),swap_direction:s.swap_roles?.includes('background')||s.swap_manual_targets?.length?'':s.swap_direction||''};if(s.swap_roles?.includes('background')||s.swap_manual_targets?.length){state.swap_direction_enabled=false;const objects=new Set((s.swap_manual_targets||[]).map(t=>t.reference_id));state.reference_ids=state.reference_ids.filter(id=>!objects.has(id)||Object.values(state.swap_people_map).includes(id));state.swap_roles=state.reference_ids.map(()=> 'character');}}
   load({});
-  function capture(base){return {...base,...state,studio_app:'second-take',prompt:'Character swap',prompt_enhancer:Boolean(base.prompt_enhancer),video_direction:{},motion_reference_id:'',audio_reference_id:'',output_audio_id:'',loras:[{name:currentMode().lora,enabled:true,strength:1}]};}
+  function capture(base){
+    // A list of references alone still needs TARA's default edit direction.
+    const words=state.swap_direction.replace(/(?<![\w@])@[a-zA-Z0-9_]+/g,'').trim();
+    return {...base,...state,swap_direction_enabled:state.swap_direction_enabled&&Boolean(words),studio_app:'second-take',prompt:'Character swap',prompt_enhancer:Boolean(base.prompt_enhancer),video_direction:{},motion_reference_id:'',audio_reference_id:'',output_audio_id:'',loras:[{name:currentMode().lora,enabled:true,strength:1}]};}
   const change=()=>DirectorVideo.swapChanged();
   function range(){const src=source();return {start:state.swap_full_duration?0:state.swap_start,end:state.swap_full_duration?(src?.duration||0):state.swap_end};}
   function ready(){const src=source(),r=range(),many=state.swap_roles.filter(r=>r==='character').length>1;
-    return Boolean((config?.video?.loras?.files||[]).includes(currentMode().lora)&&document.getElementById('video-preset').value!=='hyperflow'&&src&&state.swap_roles.includes('character')&&!uploading&&r.end-r.start>=4-1e-6&&r.end-r.start<=30+1e-6&&r.end<=src.duration+1/24);}
+    return Boolean((config?.video?.loras?.files||[]).includes(currentMode().lora)&&document.getElementById('video-preset').value!=='hyperflow'&&src&&state.reference_ids.length>0&&!uploading&&r.end-r.start>=4-1e-6&&r.end-r.start<=30+1e-6&&r.end<=src.duration+1/24);}
   function render(){
     if(!active())return;
     renderAdapter();document.getElementById('video-mode-value').textContent=currentMode().code;document.getElementById('video-choose-mode').title=currentMode().label;
@@ -42,7 +41,7 @@
     if(grid.dataset.stamp!==key){grid.dataset.stamp=key;const add=el('add-asset');add.innerHTML=DirectorIcons.plus;grid.replaceChildren(add,...state.reference_ids.map((id,i)=>{
       const item=assets.find(a=>a.id===id),card=document.createElement('div');card.className='swap-asset-card';
       const image=button('','swap-media-pick',()=>{if(item)openImageViewer(fileURL(item.file||item.thumbnail));});if(item){const photo=document.createElement('img');photo.src=fileURL(item.thumbnail||item.file);photo.alt='';const name=document.createElement('span');name.textContent='@'+item.handle;image.append(photo,name);}
-      const remove=button('','swap-media-remove subtle',()=>{const removed=state.reference_ids[i],handle=project.assets.find(a=>a.id===removed)?.handle,tail=config.second_take?.prompt_tail;state.reference_ids.splice(i,1);state.swap_roles.splice(i,1);state.swap_people_map=Object.fromEntries(Object.entries(state.swap_people_map).filter(([,ref])=>ref!==removed));if(tail&&state.swap_direction.endsWith(tail)&&handle){state.swap_direction=state.swap_direction.split('\n').filter(line=>!line.includes('with @'+handle+',')).join('\n');}change();});remove.innerHTML=DirectorIcons.close;remove.setAttribute('aria-label','Remove reference '+(i+1));
+      const remove=button('','swap-media-remove subtle',()=>{const removed=state.reference_ids[i],handle=project.assets.find(a=>a.id===removed)?.handle,tail=config.second_take?.prompt_tail;state.reference_ids.splice(i,1);state.swap_roles.splice(i,1);state.swap_people_map=Object.fromEntries(Object.entries(state.swap_people_map).filter(([,ref])=>ref!==removed));if(tail&&state.swap_direction.endsWith(tail)&&handle){state.swap_direction=state.swap_direction.split('\n').filter(line=>!line.includes('with @'+handle+',')).join('\n');}state.swap_direction=removeRef(state.swap_direction,handle);state.swap_direction_enabled=Boolean(state.swap_direction.trim());change();});remove.innerHTML=DirectorIcons.close;remove.setAttribute('aria-label','Remove reference '+(i+1));
       card.append(image,remove);return card;}));
     }
     el('assets-count').textContent=state.reference_ids.length+' / 6';el('add-asset').disabled=uploading||state.reference_ids.length>=6;el('add-asset').hidden=state.reference_ids.length>=6;
@@ -54,15 +53,24 @@
   }
   async function openPicker(index=-1){
     if(!active()||uploading||choose)return;replaceIndex=index;choose='loading';
-    el('picker-title').textContent='Choose asset';el('picker-search').value='';el('picker-grid').textContent='Loading assets…';
+    el('picker-title').textContent='Add a reference';el('picker-search').value='';el('picker-grid').textContent='Loading assets…';
     importPhoto.disabled=true;if(!el('picker').open)el('picker').showModal();
     try{globalAssets=await api('/second-take/assets');if(!active()||!el('picker').open)return;drawPicker();el('picker-search').focus();}
     catch(error){el('picker-grid').textContent=error.message;throw error;}
     finally{choose=null;importPhoto.disabled=false;}
   }
-  function attachReference(id,role,index=-1){if(index>=0){state.reference_ids[index]=id;state.swap_roles[index]=role;return;}if(state.reference_ids.length>=6)throw new Error('Choose up to 6 references.');state.reference_ids.push(id);state.swap_roles.push(role);}
+  function attachReference(id,role,index=-1){
+    if(index<0&&state.reference_ids.length>=6)throw new Error('Choose up to 6 references.');
+    const handle=project.assets.find(a=>a.id===id)?.handle;
+    const old=index>=0?project.assets.find(a=>a.id===state.reference_ids[index])?.handle:null;
+    if(old&&handle)state.swap_direction=state.swap_direction.replace(new RegExp('(?<![\\w@])@'+old+'\\b','g'),'@'+handle);
+    state.swap_direction=appendRef(state.swap_direction,handle);
+    state.swap_direction_enabled=Boolean(state.swap_direction.trim());
+    if(index<0){state.reference_ids.push(id);state.swap_roles.push(role);}
+    else{state.reference_ids[index]=id;state.swap_roles[index]=role;}
+  }
   function drawPicker(){
-    const term=el('picker-search').value.trim().toLowerCase();el('picker-title').textContent='Choose asset';
+    const term=el('picker-search').value.trim().toLowerCase();el('picker-title').textContent='Add a reference';
     const rows=globalAssets.filter(a=>a.file&&(!term||(a.handle+' '+a.name+' '+a.project_name).toLowerCase().includes(term)));
     el('picker-grid').replaceChildren(...rows.map(item=>{const b=button('','video-picker-asset',()=>safe(async()=>{
       if(choose)return;choose='selecting';const index=replaceIndex;
@@ -135,7 +143,10 @@
   el('add-asset').onclick=()=>safe(()=>openPicker());el('picker-search').oninput=drawPicker;el('picker-close').onclick=()=>el('picker').close();
   const importPhoto=button('Import image','subtle swap-picker-import',()=>photoInput.click());
   const photoInput=document.createElement('input');photoInput.type='file';photoInput.accept='image/png,image/jpeg,image/webp';photoInput.hidden=true;
-  el('picker-search').before(importPhoto,photoInput);
+  const pickerTools=document.createElement('div');pickerTools.className='dc-picker-tools';
+  importPhoto.insertAdjacentHTML('afterbegin','<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 15v4q0 2 2 2h14q2 0 2-2v-4M12 16V3m-5 5 5-5"/></svg>');
+  el('picker-search').before(pickerTools);
+  pickerTools.append(el('picker-search'),importPhoto,photoInput);
   photoInput.onchange=()=>safe(async()=>{const file=photoInput.files[0];photoInput.value='';if(!file||!active()||choose)return;if(file.size>32*1024*1024)throw new Error('Choose an image up to 32 MB.');if(replaceIndex<0&&state.reference_ids.length>=6)throw new Error('Choose up to 6 references.');
     const pid=project.id,sid=DirectorVideo.currentShot?.id,index=replaceIndex;choose='importing';importPhoto.disabled=true;
     try{await DirectorVideo.save();const form=new FormData();form.append('name',importImageName(file));form.append('kind','character');form.append('image',file);const response=await fetch(`/api/projects/${pid}/assets`,{method:'POST',body:form});const asset=await response.json();if(!response.ok)throw new Error(asset.error||'Image import failed.');
@@ -167,5 +178,5 @@
     const action=adapter.querySelector('button');action.disabled=working;action.textContent=working?'Downloading…':status?.job?.status==='failed'?'Retry download':'Download LoRA';
   }
   document.addEventListener('swap-adapter-update',()=>{if(active())render();});
-  window.DirectorSwap={modeChoices,get mode(){return currentMode().id;},get loraName(){return currentMode().lora;},setDirection(text){state.swap_direction=text;state.swap_direction_enabled=Boolean(text.trim());},get peopleState(){return state;},setPeople(ident,mapping,people=[],ignored=[]){state.swap_ignored_people=[...ignored];const changed=state.swap_analysis_id!==ident||JSON.stringify(state.swap_people_map)!==JSON.stringify(mapping);state.swap_analysis_id=ident;state.swap_people_map={...mapping};if(changed||!state.swap_direction.trim()){const lines=Object.entries(mapping).map(([id,ref])=>{const person=people.find(p=>p.id===id),asset=project.assets.find(a=>a.id===ref);const description=person?.matched?person.label.replace(/^<Subject\s*\d+>\s*[-:]?\s*/i,''):('person '+id.slice(1));return asset?`Replace the ${description} in @video1 with @${asset.handle}, including their face, hair, body and complete outfit.`:'';}).filter(Boolean);state.swap_direction=[...lines,config.second_take?.prompt_tail||"Preserve the original video's background, lighting, camera and performances throughout. Use the reference images only for the characters; ignore their studio backgrounds. Keep each replacement complete from the first frame to the last, without morphing or transitions."].join('\n');state.swap_direction_enabled=Boolean(state.swap_direction);el('direction').value=state.swap_direction;}change();},openSource,openPicker,load,capture,render,ready,models,durationChoices,useAsset(asset){if(!asset.file||state.reference_ids.length>=6)return;state.reference_ids.push(asset.id);state.swap_roles.push(asset.kind==='character'?'character':'product');change();},get busy(){return uploading||Boolean(choose);}};
+  window.DirectorSwap={async chooseGeneration(){await openSourcePicker();await showGenerations();},get mode(){return currentMode().id;},get loraName(){return currentMode().lora;},setDirection(text){state.swap_direction=text;state.swap_direction_enabled=Boolean(text.trim());},get peopleState(){return state;},setPeople(ident,mapping,people=[],ignored=[]){state.swap_ignored_people=[...ignored];const changed=state.swap_analysis_id!==ident||JSON.stringify(state.swap_people_map)!==JSON.stringify(mapping);state.swap_analysis_id=ident;state.swap_people_map={...mapping};if(changed||!state.swap_direction.trim()){const lines=Object.entries(mapping).map(([id,ref])=>{const person=people.find(p=>p.id===id),asset=project.assets.find(a=>a.id===ref);const description=person?.matched?person.label.replace(/^<Subject\s*\d+>\s*[-:]?\s*/i,''):('person '+id.slice(1));return asset?`Replace the ${description} in @video1 with @${asset.handle}, including their face, hair, body and complete outfit.`:'';}).filter(Boolean);state.swap_direction=[...lines,config.second_take?.prompt_tail||"Preserve the original video's background, lighting, camera and performances throughout. Use the reference images only for the characters; ignore their studio backgrounds. Keep each replacement complete from the first frame to the last, without morphing or transitions."].join('\n');state.swap_direction_enabled=Boolean(state.swap_direction);el('direction').value=state.swap_direction;}change();},openSource,openPicker,load,capture,render,ready,models,durationChoices,useAsset(asset){if(!asset.file||state.reference_ids.length>=6)return;attachReference(asset.id,asset.kind==='character'?'character':'product');change();},get busy(){return uploading||Boolean(choose);}};
 })();

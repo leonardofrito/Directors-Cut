@@ -73,5 +73,18 @@
       "BFSMiniMaxH3NativeTemporal"
     ],
     "folder": "ComfyUI-BFSNodes"
+  },
+  {
+    "id": "recavsr",
+    "repo": "PedroMarinhoDev/ComfyUI-ReCaVSR",
+    "revision": "831769467c89b35ee47926189ac8189be63883d1",
+    "url": "https://codeload.github.com/PedroMarinhoDev/ComfyUI-ReCaVSR/zip/831769467c89b35ee47926189ac8189be63883d1",
+    "size": 29459930,
+    "sha256": "d6f3c3dea68285bae7788ed7f2b4780f59d05e58d0df77b0ec14f06200e47cf4",
+    "nodes": [
+      "ReCaVSRLoader",
+      "ReCaVSRUpscale"
+    ],
+    "folder": "ComfyUI-ReCaVSR"
   }
 ]

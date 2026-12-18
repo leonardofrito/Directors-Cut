@@ -6,14 +6,15 @@ from pathlib import Path
 from .catalog import names, prune
 from .provider import image_dimensions
 from .presets import RATIOS
-from .loras import validate_loras, attach_loras, availability as lora_availability
-from . import video_prompt, selflift
+from .loras import validate_loras, attach_loras, for_inputs, availability as lora_availability
+from . import video_prompt, selflift, video_resolution
 from .video_mentions import bind_media_mentions
 
 ROOT = Path(__file__).resolve().parent.parent / 'workflows/video'
 PRESETS = {'original': 'DC_original_Normal.api.json', 'fast-omni': 'DC_fast-omni_Normal.api.json',
            'hyperflow': 'DC_hyperflow_Normal.api.json', 'vsa': 'H3_REF2VA_8step_VSA.api.json'}
 TARA_PRESETS = {'original':'DC_original_TARA.api.json','fast-omni':'DC_fast-omni_TARA.api.json'}
+PI_H3_PRESETS = {False: 'DC_pi-h3_Normal.api.json', True: 'DC_pi-h3_TARA.api.json'}
 TARA_LORA = 'minimax_h3_motion_transfer_tara_v1.0_ref2va.safetensors'
 MODEL_FIELDS = {
     '127': ('Video model', 'unet_name', r'minimax.*h3.*ref2va.*\.safetensors$'),
@@ -63,7 +64,8 @@ def settings(data):
     ratio = data.get('ratio', '16:9')
     if ratio not in RATIOS:
         raise ValueError('Unknown video aspect ratio.')
-    mp = float(data.get('megapixels', .5))
+    resolution=video_resolution.settings(data)
+    mp=resolution['megapixels']
     image_dimensions(ratio, mp, minimum=.2)
     if not .2 <= mp <= 2:
         raise ValueError('Choose between 0.2 and 2 megapixels for video.')
@@ -73,6 +75,7 @@ def settings(data):
     preset = model_preset(data)
     if preset not in PRESETS:
         raise ValueError('Choose an installed H3 video workflow.')
+    pi_steps = pi_h3_steps(data, preset)
     if preset=='hyperflow' and any('tara' in row.get('name','').lower() or 'character_swap' in row.get('name','').lower() for row in data.get('loras',[]) if isinstance(row,dict)):
         raise ValueError('HyperFlow does not support Character Swap or TARA. Choose Base or OmniRef.')
     refs = data.get('reference_ids', [])
@@ -96,17 +99,57 @@ def settings(data):
     if not isinstance(enhance, bool) or not isinstance(enhancer_model, str) or len(enhancer_model) > 512:
         raise ValueError('Invalid video prompt enhancer selection.')
     return dict(title=str(data.get('title', 'New shot'))[:120], prompt=prompt, mode='video',
-                workflow_id='h3-ref2va', model_files=files, model_format='gguf' if files.get('127', '').lower().endswith('.gguf') else 'standard', steps=8,
-                ratio=ratio, megapixels=mp, duration=duration, fps=24, seed=seed,
+                workflow_id='h3-ref2va', model_files=files, model_format='gguf' if not pi_steps and files.get('127', '').lower().endswith('.gguf') else 'standard', steps=pi_steps or 8,
+                ratio=ratio, **resolution, duration=duration, fps=24, seed=seed,
                 video_preset=preset, reference_ids=list(dict.fromkeys(refs)), motion_reference_id=motion_id, **audio_ids, prompt_enhancer=enhance,enhancer_model=enhancer_model,
-                selflift=lift, video_direction=video_prompt.validate(data.get('video_direction', {})),
-                loras=validate_loras(data.get('loras', [])))
+                selflift=lift and not pi_steps, pi_h3_steps=pi_steps, video_direction=video_prompt.validate(data.get('video_direction', {})),
+                loras=[] if pi_steps else validate_loras(data.get('loras', [])))
 
 
-def template(preset, swap=False):
+def pi_h3_steps(data, preset):
+    steps = data.get('pi_h3_steps', 0)
+    if type(steps) is not int or steps not in (0, 2, 4):
+        raise ValueError('Choose 2 or 4 steps for Pi-H3 DWD.')
+    if steps and preset != 'original':
+        raise ValueError('Pi-H3 DWD uses MiniMax H3 Base Ref2VA INT8. Select Base.')
+    return steps
+
+
+def template(preset, swap=False, pi_steps=0):
     if swap and preset not in TARA_PRESETS:
         raise ValueError('HyperFlow does not support Character Swap. Choose Base or OmniRef.')
-    return json.loads((ROOT / (TARA_PRESETS if swap else PRESETS)[preset]).read_text(encoding='utf-8'))
+    filename = PI_H3_PRESETS[swap] if pi_steps else (TARA_PRESETS if swap else PRESETS)[preset]
+    graph = json.loads((ROOT / filename).read_text(encoding='utf-8'))
+    if pi_steps:
+        graph['dc_pi_adapter']['inputs']['adapter_name'] = f'pi_h3_{pi_steps}step_dwd_adapter_int8_convrot.safetensors'
+        graph['124']['inputs'].update(steps=pi_steps, max_raw_t={2: .93, 4: .96}[pi_steps])
+    return graph
+
+
+def pi_h3_readiness(nodes, hardware_ok, swap, steps):
+    graph = template('original', swap, steps)
+    missing = []
+    file_fields = ('unet_name', 'clip_name', 'vae_name', 'lora_name', 'adapter_name')
+    required = {node['class_type'] for node in graph.values()}
+    if swap:
+        required.update(('VHS_LoadVideoFFmpeg', 'ImageFromBatch', 'RepeatImageBatch', 'ImageBatch', 'ImageScale'))
+    missing.extend('Node: ' + kind for kind in sorted(required - nodes.keys()))
+    for node in graph.values():
+        kind = node['class_type']
+        for field in file_fields:
+            filename = node['inputs'].get(field)
+            if filename and kind in nodes and filename not in names(nodes, kind, field):
+                missing.append('File: ' + filename)
+    if swap and 'MiniMaxH3ReferenceToVideo' in nodes and not has_input(nodes, 'MiniMaxH3ReferenceToVideo', 'ref_video_audios'):
+        missing.append('Update MiniMaxH3ReferenceToVideo to pair source audio with the guide.')
+    if not hardware_ok:
+        missing.append('Pi-H3 requires an engine connected to a GPU with at least 12 GB VRAM.')
+    return dict(ready=not missing, missing=missing)
+
+
+def has_input(nodes, kind, field):
+    return any(field in fields for fields in nodes.get(kind, {}).get('input', {}).values()
+               if isinstance(fields, dict))
 
 
 def availability(nodes, vram_total=None, selected=None):
@@ -152,7 +195,9 @@ def availability(nodes, vram_total=None, selected=None):
     model_choices = [dict(file=file, preset=preset, recommended=preset == 'fast-omni')
                      for preset in ('fast-omni', 'original','hyperflow') for loader in result[preset]['loaders']
                      if loader['node'] == '127' for file in loader['options']]
-    return dict(presets=result, models=model_choices, selflift=selflift.availability(nodes),loras=lora_availability(nodes),prompt_presets=video_prompt.catalog(),enhancer=video_prompt.availability(nodes),
+    pi_h3 = {task: {str(steps): pi_h3_readiness(nodes, hardware_ok, swap, steps) for steps in (2, 4)}
+             for task, swap in (('video', False), ('tara', True))}
+    return dict(presets=result, models=model_choices, pi_h3=pi_h3, selflift=selflift.availability(nodes),loras=lora_availability(nodes),prompt_presets=video_prompt.catalog(),enhancer=video_prompt.availability(nodes),
                 min_vram_gb=12, vram_total=vram_total, steps=8, max_references=9)
 
 
@@ -184,15 +229,17 @@ def build_graph(saved, prefix, nodes=None):
     swap=saved.get('studio_app')=='second-take'
     from . import character_swap
     swap_mode=character_swap.mode(saved) if swap else None
-    graph = template(model_preset(saved),swap and swap_mode=='motion')
-    if swap and model_preset(saved)=='hyperflow':raise ValueError('HyperFlow does not support Character Swap. Choose Base or OmniRef.')
+    base_mp=saved['megapixels']
+    preset = model_preset(saved)
+    pi_steps = pi_h3_steps(saved, preset)
+    graph = template(preset, swap, pi_steps)
     required_lora=character_swap.MODES[swap_mode]['lora'] if swap else None
     if swap and nodes is not None:
         if required_lora not in lora_availability(nodes)['files']:
             raise ValueError('Second Take LoRA not installed: '+required_lora)
-        if swap_mode=='motion' and 'BFSMiniMaxH3NativeTemporal' not in nodes:
+        if not pi_steps and swap_mode=='motion' and 'BFSMiniMaxH3NativeTemporal' not in nodes:
             raise ValueError('Motion Transfer requires BFS native TARA.')
-    for key, filename in model_files(saved).items():
+    for key, filename in ({} if pi_steps else model_files(saved)).items():
         if key in graph:
             graph[key]['inputs'][MODEL_FIELDS[key][1]] = filename
     if graph['127']['class_type']!='HyperFlowLoader' and graph['127']['inputs']['unet_name'].lower().endswith('.gguf'):
@@ -200,19 +247,9 @@ def build_graph(saved, prefix, nodes=None):
     if graph['128']['inputs']['clip_name'].lower().endswith('.gguf'):
         inputs = graph['128']['inputs']
         graph['128'] = dict(class_type='CLIPLoaderGGUF', inputs=dict(clip_name=inputs['clip_name'], type=inputs['type']))
-    if swap and swap_mode!='motion':
-        parent=graph['142']['inputs']['model']
-        graph['dc_swap_lora']=dict(class_type='LoraLoaderModelOnly',inputs=dict(model=parent,lora_name=required_lora,strength_model=1.))
-        graph['142']['inputs']['model']=['dc_swap_lora',0]
-        if swap_mode=='character-1':
-            graph['124']['inputs']['scheduler']='normal'
-            graph['123']['inputs']['sampler_name']='er_sde'
-            if model_preset(saved)=='original':
-                turbo='minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors'
-                if nodes is not None and turbo not in lora_availability(nodes)['files']:raise ValueError('Character Swap 1 acceleration LoRA not installed: '+turbo)
-                graph['145']['inputs']['lora_name']=turbo
-    adapter_loras={row['lora'] for row in character_swap.MODES.values()}
-    attach_loras(graph, [r for r in saved.get('loras', []) if not swap or r['name'] not in adapter_loras])
+    adapter_loras={row['lora'] for row in character_swap.MODES.values()} | character_swap.RETIRED_LORAS
+    if not pi_steps:
+        attach_loras(graph, [r for r in for_inputs(saved.get('loras', []), saved.get('references') or saved.get('motion_reference')) if not swap or r['name'] not in adapter_loras])
     refs = saved.get('references', [])
     if len(refs) > 9:
         raise ValueError('H3 accepts up to 9 image references.')
@@ -229,20 +266,33 @@ def build_graph(saved, prefix, nodes=None):
         key = f'h3_reference_{i}'
         graph[key] = dict(class_type='LoadImage', inputs=dict(image=ref['comfy_image']))
         encoder[f'ref_images.ref_image_{i}'] = [key, 0]
+        if swap and not pi_steps:
+            size_key=f'dc_tara_ref_size_{i}'
+            graph[size_key]=dict(class_type='ResizeImageMaskNode',inputs={
+                'input':[key,0],'resize_type':'scale total pixels','resize_type.megapixels':1.0,'scale_method':'lanczos'})
+            encoder[f'ref_images.ref_image_{i}']=[size_key,0]
     if motion := saved.get('motion_reference'):
-        if nodes is not None and ('LoadVideo' not in nodes or 'GetVideoComponents' not in nodes):
-            raise ValueError('Update ComfyUI to load motion reference videos.')
-        graph['dc_motion_video'] = dict(class_type='LoadVideo', inputs=dict(file=motion['comfy_image']))
-        graph['dc_motion_frames'] = dict(class_type='GetVideoComponents', inputs=dict(video=['dc_motion_video', 0]))
-        encoder['ref_videos.ref_video_0'] = ['dc_motion_frames', 0]
-        if swap and swap_mode=='motion':
-            dims=image_dimensions(saved.get('swap_ratio',saved['ratio']),saved['megapixels'],minimum=.2)
-            graph['dc_tara_guide'] = dict(class_type='ImageScale',inputs=dict(image=['dc_motion_frames',0],upscale_method='lanczos',width=max(32,dims['width']//64*32),height=max(32,dims['height']//64*32),crop='disabled'))
+        if swap and 'start_time' in motion:
+            from . import tara
+            frames_link, audio_link = tara.load_range(graph, motion, {**saved,'megapixels':base_mp}, nodes)
+        else:
+            if nodes is not None and ('LoadVideo' not in nodes or 'GetVideoComponents' not in nodes):
+                raise ValueError('Update ComfyUI to load motion reference videos.')
+            graph['dc_motion_video'] = dict(class_type='LoadVideo', inputs=dict(file=motion['comfy_image']))
+            graph['dc_motion_frames'] = dict(class_type='GetVideoComponents', inputs=dict(video=['dc_motion_video', 0]))
+            frames_link, audio_link = ['dc_motion_frames', 0], ['dc_motion_frames', 1]
+        encoder['ref_videos.ref_video_0'] = frames_link
+        if swap:
+            dims=image_dimensions(saved.get('swap_ratio',saved['ratio']),base_mp,minimum=.2)
+            if pi_steps:
+                dims = {axis: max(32, value // 64 * 32) for axis, value in dims.items()}
+            graph['dc_tara_guide'] = dict(class_type='ImageScale',inputs=dict(image=frames_link,upscale_method='lanczos',width=dims['width'],height=dims['height'],crop='disabled'))
             encoder['ref_videos.ref_video_0']=['dc_tara_guide',0]
-        if saved.get('studio_app') == 'second-take' and saved.get('swap_source', {}).get('audio'):
-            schema = (nodes or {}).get('MiniMaxH3ReferenceToVideo', {}).get('input', {})
-            if nodes is None or any('ref_video_audios' in fields for fields in schema.values() if isinstance(fields, dict)):
-                encoder['ref_video_audios.ref_video_audio_0'] = ['dc_motion_frames', 1]
+        if swap and saved.get('swap_source', {}).get('audio'):
+            if nodes is None or has_input(nodes, 'MiniMaxH3ReferenceToVideo', 'ref_video_audios'):
+                encoder['ref_video_audios.ref_video_audio_0'] = audio_link
+            if pi_steps:
+                graph['130']['inputs']['audio'] = audio_link
         if saved.get('studio_app') != 'second-take':
             prompt += ('\n\nVideo reference: <Video 1> supplies only the reference roles explicitly requested in the scene. '
             'For camera-only use, follow its camera path, movement direction, viewpoint progression and timing; '
@@ -254,33 +304,35 @@ def build_graph(saved, prefix, nodes=None):
         if nodes is not None and 'LoadAudio' not in nodes:
             raise ValueError('Update ComfyUI to load reference audio.')
         graph['dc_speech_audio'] = dict(class_type='LoadAudio', inputs=dict(audio=speech['comfy_image']))
-        encoder['ref_audios.ref_audio_0'] = ['dc_speech_audio', 0]
+        paired=(swap and saved.get('motion_reference') and
+                (nodes is None or has_input(nodes, 'MiniMaxH3ReferenceToVideo', 'ref_video_audios')))
+        encoder['ref_video_audios.ref_video_audio_0' if paired else 'ref_audios.ref_audio_0'] = ['dc_speech_audio', 0]
         if saved.get('studio_app') != 'second-take':prompt += ('\n\nAudio reference: <Audio 1> supplies the speaking character’s vocal timbre, delivery and speech timing. '
             'Preserve the character identity from the image references. Match mouth articulation and pauses to the speech performance. '
             'Use the words from <Audio 1> when the scene does not specify dialogue; otherwise preserve the scripted dialogue. '
             'Do not copy unrelated background music or environmental noise from the reference audio.')
     frames = round(saved['duration'] * 24)
     frames += (5 - frames) % 17
-    encoder.update(prompt=prompt, **image_dimensions(saved.get('swap_ratio', saved['ratio']), saved['megapixels'], minimum=.2), length=frames, ref_image_size='match')
-    if swap and swap_mode=='character-2':
-        if not saved.get('motion_reference'):raise ValueError('Character Swap 2 needs the source video.')
-        if nodes is not None and 'MiniMaxH3AddGuide' not in nodes:raise ValueError('Character Swap 2 requires MiniMax H3 Add Guide.')
-        encoder.pop('ref_videos.ref_video_0',None)
-        paired=encoder.pop('ref_video_audios.ref_video_audio_0',None)
-        if paired is not None:encoder.setdefault('ref_audios.ref_audio_0',paired)
-        graph['dc_swap_guide']=dict(class_type='ImageScale',inputs=dict(image=['dc_motion_frames',0],upscale_method='lanczos',width=encoder['width'],height=encoder['height'],crop='disabled'))
-        graph['dc_swap_addguide']=dict(class_type='MiniMaxH3AddGuide',inputs=dict(positive=['136',0],latent=['136',1],vae=['119',0],image=['dc_swap_guide',0],frame_idx=0))
-        graph['126']['inputs']['conditioning']=['dc_swap_addguide',0]
-        # Add Guide returns CONDITIONING only; the AV latent stays at ReferenceToVideo.
-        graph['125']['inputs']['latent_image']=['136',1]
-        prompt=prompt.replace('<Video 1>','the guide video')
-        if not prompt.lstrip().startswith('body_swap:'):prompt='body_swap:\n'+prompt
-        encoder['prompt']=prompt
+    encoder.update(prompt=prompt, **image_dimensions(saved.get('swap_ratio', saved['ratio']), base_mp, minimum=.2), length=frames, ref_image_size='max' if swap and not pi_steps else 'match')
     graph['129']['inputs']['noise_seed'] = saved['seed']
-    graph['124']['inputs']['steps'] = 8
-    selflift.attach(graph,saved,nodes)
+    if not pi_steps:
+        graph['124']['inputs']['steps'] = 8
+        selflift.attach(graph,saved,nodes)
     graph['92']['inputs']['filename_prefix'] = prefix
-    if saved.get('prompt_enhancer'):
+    if swap and pi_steps:
+        wrapper = graph['dc_pi_prompt']['inputs']
+        if 'ref_video_audios.ref_video_audio_0' not in encoder:
+            text = wrapper['string'].splitlines()
+            text = '\n'.join(line for line in text if not line.startswith('<Audio 1>'))
+            wrapper['string'] = text.split('\noverall_soundscape:', 1)[0].replace(' + audio reuse', '')
+        request = re.sub(r'^motion_transfer:\s*', '', prompt)
+        graph['dc_tara_request']['inputs']['value'] = request
+        encoder['prompt'] = ['dc_pi_prompt', 0]
+        prompt = wrapper['string'].replace(wrapper['find'], request)
+    elif swap and saved.get('prompt_enhancer'):
+        from . import tara
+        tara.attach_prompt(graph,prompt,saved,nodes or {},[f'h3_reference_{i}' for i in range(len(refs))])
+    elif saved.get('prompt_enhancer'):
         video_prompt.attach(graph,prompt,saved.get('enhancer_model',''),saved['seed'],saved['duration'],nodes or {},[f'h3_reference_{i}' for i in range(len(refs))])
     result=prune(graph,'92')
     result.update({key:node for key,node in graph.items() if node['class_type']=='PreviewAny' and key.startswith('dc_')})

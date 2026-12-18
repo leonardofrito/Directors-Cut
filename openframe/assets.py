@@ -50,7 +50,7 @@ def add_asset(store, project, content, name, kind='character', description='', e
         raise ValueError('Choose a valid PNG, JPEG or WebP image.') from exc
     slug = unicodedata.normalize('NFKD', name).encode('ascii', 'ignore').decode().lower()
     slug = re.sub(r'[^a-z0-9]+', '_', slug).strip('_')[:40] or kind
-    handles = {a['handle'] for a in project.get('assets', []) + project.get('archived_assets', [])}
+    handles = {a['handle'] for a in project.get('assets', []) + project.get('archived_assets', []) + project.get('reference_images', [])}
     handle, suffix = slug, 2
     while handle in handles:
         handle = f'{slug}_{suffix}'
@@ -112,6 +112,7 @@ def sync_asset_studies(store, project):
                 draft_id = uuid.uuid4().hex
                 study.update(mode='asset', title=asset['name'], prompt=asset.get('description', ''), asset_kind=asset['kind'], reference_ids=[])
                 if asset.get('file'):
+                    asset['source_draft_id'] = draft_id
                     study['drafts'] = [dict(id=draft_id, number=1, status='succeeded', file=asset['file'],
                                            settings={k: study[k] for k in ('prompt', 'ratio', 'steps', 'seed')}, full_prompt=study['prompt'])]
             # Repeated saves from one study keep one library entry and all takes.
@@ -140,7 +141,7 @@ def sync_asset_studies(store, project):
             slug = unicodedata.normalize('NFKD', study['title']).encode('ascii', 'ignore').decode().lower()
             slug = re.sub(r'[^a-z0-9]+', '_', slug).strip('_')[:40] or 'asset'
             handle, suffix = slug, 2
-            used = {a['handle'] for a in assets + project.get('archived_assets', [])}
+            used = {a['handle'] for a in assets + project.get('archived_assets', []) + project.get('reference_images', [])}
             while handle in used:
                 handle = f'{slug}_{suffix}'
                 suffix += 1
@@ -172,19 +173,25 @@ def sync_asset_studies(store, project):
     return project
 
 
-def fork_asset_study(store, project, study, asset, selected):
+def fork_asset_study(store, project, study, asset, selected, *, single=False):
     """Save As keeps completed history but never duplicates queued jobs."""
     fork = store.add_shot(project)
     new_id = fork['id']
     fork.update(copy.deepcopy(study))
     fork.update(id=new_id, title=asset['name'], asset_id=asset['id'], mode='asset', approved=None, asset_kind=asset['kind'])
     fork['drafts'] = []
+    fork['origin'] = dict(shot_id=study['id'], draft_id=selected['id'])
+    fork.pop('archived_drafts', None)
+    fork.pop('edit_source', None)
     chosen_id = None
     for original in study['drafts']:
-        if original['status'] != 'succeeded':
+        if original['status'] != 'succeeded' or (single and original['id'] != selected['id']):
             continue
         draft = copy.deepcopy(original)
         draft.update(id=uuid.uuid4().hex, number=len(fork['drafts']) + 1)
+        if single:
+            draft.update(file=asset['file'],created_at=asset['created_at'])
+            draft.pop('parent_draft_id', None)
         fork['drafts'].append(draft)
         if original['id'] == selected['id']:
             chosen_id = draft['id']
@@ -216,7 +223,10 @@ def resolve_references(project, settings):
     mention_text = bind_media_mentions(settings['prompt'], settings) if settings.get('mode') == 'video' else settings['prompt']
     handles = re.findall(r'(?<![\w@])@([a-zA-Z0-9_]+)', mention_text)
     by_handle = {a['handle']: a for a in assets}
-    missing = [h for h in handles if h not in by_handle]
+    # Uploaded references are bound separately, after library assets.
+    uploaded = set(settings.get('upload_reference_ids') or [])
+    upload_handles = {r['handle'] for r in project.get('reference_images', []) if r['id'] in uploaded}
+    missing = [h for h in handles if h not in by_handle and h not in upload_handles]
     if missing and settings.get('mode') != 'video':
         raise ValueError('Asset mention not found: @' + missing[0])
     ids = list(dict.fromkeys(selected + [by_handle[h]['id'] for h in handles if h in by_handle]))
@@ -301,7 +311,7 @@ def rename_asset(store, project, asset_id, value):
     handle = re.sub(r'[^a-z0-9_]+', '_', handle).strip('_')
     if not handle or len(handle) > 40:
         raise ValueError('Use 1–40 letters, numbers or underscores for the @handle.')
-    if any(a['id'] != asset_id and a['handle'].casefold() == handle for a in project.get('assets', [])):
+    if any(a['id'] != asset_id and a['handle'].casefold() == handle for a in project.get('assets', []) + project.get('reference_images', [])):
         raise ValueError('That @handle already exists. Choose another one.')
     studies = source_studies(store, project, asset)
     old = asset['handle']

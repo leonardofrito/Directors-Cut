@@ -19,8 +19,19 @@ def validate_loras(value):
             raise ValueError('LoRA strength must be between -10 and 10.')
         if enabled and not name:
             raise ValueError('Choose a file for each enabled LoRA.')
-        result.append(dict(name=name, strength=float(strength), enabled=enabled))
+        scope = row.get('scope', 'always')
+        if scope not in ('always', 'text', 'reference', 'edit'):
+            raise ValueError('Invalid LoRA scope.')
+        item = dict(name=name, strength=float(strength), enabled=enabled)
+        if scope != 'always':
+            item['scope'] = scope
+        result.append(item)
     return result
+
+
+def for_inputs(rows, references, edit=False):
+    context = 'edit' if edit else 'reference' if references else 'text'
+    return [row for row in rows if row.get('scope', 'always') in ('always', context)]
 
 
 def availability(nodes):

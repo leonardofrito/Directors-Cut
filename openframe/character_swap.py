@@ -12,18 +12,13 @@ from .motion_reference import MAX_VIDEO, run_ffmpeg
 
 APP = 'second-take'
 LORA = 'minimax_h3_motion_transfer_tara_v1.0_ref2va.safetensors'
-MODES = {
-    'motion':dict(code='M',label='Motion Transfer',lora=LORA),
-    'character-1':dict(code='C1',label='Character Swap 1',lora='h3_character_swap_v1.5.safetensors'),
-    'character-2':dict(code='C2',label='Character Swap 2',lora='minimax_h3_character_swap_v1.1_ref2va_fro.safetensors'),
-}
+MODES = {'motion':dict(code='TARA',label='TARA Motion Edit',lora=LORA)}
+# Do not stack retired adapters when reusing an older take.
+RETIRED_LORAS = {'h3_character_swap_v1.5.safetensors', 'minimax_h3_character_swap_v1.1_ref2va_fro.safetensors'}
+
 
 def mode(data):
-    selected=data.get('swap_mode')
-    if not selected:
-        selected=next((key for key,row in MODES.items() if key!='motion' and any(l.get('name')==row['lora'] for l in data.get('loras',[]) if isinstance(l,dict))),'motion')
-    if selected not in MODES:raise ValueError('Choose Motion Transfer, Character Swap 1 or Character Swap 2.')
-    return selected
+    return 'motion'
 
 def modes():
     return [dict(id=key,**row) for key,row in MODES.items()]
@@ -155,11 +150,13 @@ def settings(data):
     if not isinstance(full, bool) or any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in (start, end)) or start < 0 or end <= start:
         raise ValueError('Choose a valid video range.')
     base = {**data, 'duration': 5, 'prompt': prompt(len(refs) == 2),
-            'selflift': data.get('selflift', True), 'prompt_enhancer': data.get('prompt_enhancer',False), 'video_direction': {},
+            'selflift': data.get('selflift', True), 'prompt_enhancer': data.get('prompt_enhancer',True), 'video_direction': {},
             'motion_reference_id': '', 'audio_reference_id': '', 'output_audio_id': '',
             'loras': [dict(name=MODES[selected_mode]['lora'], strength=1, enabled=True)]}
     base.pop('studio_app', None)
     result = video.settings(base)
+    if result['pi_h3_steps']:
+        result['prompt_enhancer'] = False
     result['swap_mode']=selected_mode
     reviewed=data.get('swap_cuts_reviewed',False)
     candidates=data.get('swap_cut_candidates',[])
@@ -197,7 +194,7 @@ def resolve(project, settings, store=None):
         raise ValueError('Add a source video first.')
     refs = settings['reference_ids']
     if not refs or not any(a['id'] == refs[0] and a.get('file') for a in project.get('assets', [])):
-        raise ValueError('Choose a replacement character first.')
+        raise ValueError('Choose at least one reference image.')
     start = 0 if settings['swap_full_duration'] else settings['swap_start']
     end = source['duration'] if settings['swap_full_duration'] else settings['swap_end']
     validate_range(source['duration'],start,end)

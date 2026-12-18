@@ -1,5 +1,5 @@
 {
-  "verified_on": "2026-11-11",
+  "verified_on": "2026-11-16",
   "models": [
     {
       "id": "qwen-diff-bf16",
@@ -508,7 +508,7 @@
       "id": "h3-diffusion-gguf-full-q4_k_m",
       "scope": "h3",
       "role": "diffusion",
-      "variant": "GGUF Q4_K_M \u00b7 Full",
+      "variant": "GGUF Q4_K_M · Full",
       "repo": "leejet/MiniMax-H3-GGUF",
       "path": "minimax_h3_ref2va-Q4_K_M.gguf",
       "filename": "minimax_h3_ref2va-Q4_K_M.gguf",
@@ -559,7 +559,7 @@
       "id": "qwen-enhancer-editing-int8",
       "scope": "qwen21",
       "role": "enhancer",
-      "variant": "Editing \u00b7 INT8",
+      "variant": "Editing · INT8",
       "repo": "Comfy-Org/Qwen-Image-2.1",
       "path": "text_encoders/qwen3.5_9b_qwen_image_2.1_pe_i2i.int8_convrot.safetensors",
       "filename": "qwen3.5_9b_qwen_image_2.1_pe_i2i.int8_convrot.safetensors",
@@ -576,7 +576,7 @@
       "id": "qwen-enhancer-editing-w4a8",
       "scope": "qwen21",
       "role": "enhancer",
-      "variant": "Editing \u00b7 W4A8",
+      "variant": "Editing · W4A8",
       "repo": "Comfy-Org/Qwen-Image-2.1",
       "path": "text_encoders/qwen3.5_9b_qwen_image_2.1_pe_i2i_w4a8.safetensors",
       "filename": "qwen3.5_9b_qwen_image_2.1_pe_i2i_w4a8.safetensors",
@@ -593,7 +593,7 @@
       "id": "qwen-enhancer-t2i-int8",
       "scope": "qwen21",
       "role": "enhancer",
-      "variant": "T2I \u00b7 INT8",
+      "variant": "T2I · INT8",
       "repo": "Comfy-Org/Qwen-Image-2.1",
       "path": "text_encoders/qwen3.5_9b_qwen_image_2.1_pe_t2i.int8_convrot.safetensors",
       "filename": "qwen3.5_9b_qwen_image_2.1_pe_t2i.int8_convrot.safetensors",
@@ -610,7 +610,7 @@
       "id": "qwen-enhancer-t2i-w4a8",
       "scope": "qwen21",
       "role": "enhancer",
-      "variant": "T2I \u00b7 W4A8",
+      "variant": "T2I · W4A8",
       "repo": "Comfy-Org/Qwen-Image-2.1",
       "path": "text_encoders/qwen3.5_9b_qwen_image_2.1_pe_t2i_w4a8.safetensors",
       "filename": "qwen3.5_9b_qwen_image_2.1_pe_t2i_w4a8.safetensors",
@@ -627,7 +627,7 @@
       "id": "h3-enhancer-qwen35-4b-bf16",
       "scope": "video",
       "role": "enhancer",
-      "variant": "Qwen3.5 4B BF16 \u00b7 Images + Video",
+      "variant": "Qwen3.5 4B BF16 · Images + Video",
       "repo": "Comfy-Org/Qwen3.5",
       "path": "text_encoders/qwen3.5_4b_bf16.safetensors",
       "filename": "qwen3.5_4b_bf16.safetensors",
@@ -753,7 +753,7 @@
       "id": "sam31-people",
       "scope": "second-take",
       "role": "tracker",
-      "label": "SAM 3.1 \u00b7 People tracking",
+      "label": "SAM 3.1 · People tracking",
       "variant": "FP16",
       "repo": "Comfy-Org/sam3.1",
       "revision": "7bb8374780a725b4353ed31f3a9395c9742b5621",
@@ -800,6 +800,61 @@
       "note": "Separate upstream adapter license; see source.",
       "aliases": [],
       "source": "https://huggingface.co/Alissonerdx/Minimax-H3-ComfyUI"
+    },
+    {
+      "id": "recavsr-int8",
+      "scope": "upscale",
+      "role": "upscaler",
+      "variant": "INT8 ConvRot",
+      "repo": "PedroMarinhoDev/ReCaVSR-ComfyUI",
+      "revision": "2fffebd4413433ad4b8be7aec44b7fb60c897d6a",
+      "path": "recavsr/transformer_int8_convrot.safetensors",
+      "filename": "transformer_int8_convrot.safetensors",
+      "folder": "recavsr",
+      "size": 6266935048,
+      "sha256": "70f77ac653a29dcab8cb8d5f5300acf27d9a3a45e9baf273fa4526fa43f66c9d",
+      "unofficial": true,
+      "source": "https://huggingface.co/PedroMarinhoDev/ReCaVSR-ComfyUI",
+      "aliases": [],
+      "note": "ReCaVSR video upscale; requires the ReCaVSR node and compatible NVIDIA kernels.",
+      "dependencies": [
+        "recavsr-prompt",
+        "recavsr-decoder"
+      ]
+    },
+    {
+      "id": "recavsr-prompt",
+      "scope": "upscale",
+      "role": "upscaler",
+      "variant": "Prompt",
+      "repo": "kopper/ReCaVSR",
+      "revision": "9c874580eedeea516f31ee1f7c562a311dbf9cf7",
+      "path": "prompt.safetensors",
+      "filename": "prompt.safetensors",
+      "folder": "recavsr",
+      "size": 4194392,
+      "sha256": "325ee3b5ec7d8bd43bc7ab186be5272dec0877c04e7c01a46fd0893260c9c6a5",
+      "unofficial": true,
+      "source": "https://huggingface.co/kopper/ReCaVSR",
+      "aliases": [],
+      "note": "ReCaVSR video upscale; requires the ReCaVSR node and compatible NVIDIA kernels."
+    },
+    {
+      "id": "recavsr-decoder",
+      "scope": "upscale",
+      "role": "upscaler",
+      "variant": "FlashDecoder",
+      "repo": "kopper/ReCaVSR",
+      "revision": "9c874580eedeea516f31ee1f7c562a311dbf9cf7",
+      "path": "flashdecoder.safetensors",
+      "filename": "flashdecoder.safetensors",
+      "folder": "recavsr",
+      "size": 228723776,
+      "sha256": "f4feb3e7b0b65f98e15bb709a1ba28dfaada7c06bf7fc0ce4cdbcb58803034e8",
+      "unofficial": true,
+      "source": "https://huggingface.co/kopper/ReCaVSR",
+      "aliases": [],
+      "note": "ReCaVSR video upscale; requires the ReCaVSR node and compatible NVIDIA kernels."
     }
   ],
   "unavailable": [
@@ -813,7 +868,7 @@
     {
       "scope": "h3",
       "role": "diffusion",
-      "variant": "NVFP4 \u00b7 Comfy-Org",
+      "variant": "NVFP4 · Comfy-Org",
       "note": "No REF2VA NVFP4 diffusion file published in Comfy-Org; choose Omni community NVFP4 or another available precision."
     }
   ]

@@ -16,19 +16,21 @@ from aiohttp import web
 from .provider import CAMERAS, RATIOS, STYLE, OPTICS, LIGHTING, FILM, GRADE, ComfyProvider, GenerationCancelled, build_graph, image_dimensions
 from .presets import F_STOPS, FILM_PALETTES, LENS_TYPES, SENSORS, FOCAL_LENGTHS, LIGHT_COLORS, PALETTES, FRAMING, legacy_camera
 from .enhancer import availability as enhancer_availability
-from .loras import availability as lora_availability, validate_loras
+from .loras import availability as lora_availability, validate_loras, for_inputs
 from .storage import Store, now, write_json
 from .catalog import describe, entry, EDITABLE
 from .assets import add_asset, resolve_references, merge_assets, delete_asset, rename_asset, sync_asset_studies, fork_asset_study, edit_reference, MAX_UPLOAD
 from .presets import snap_focal_length
 from .characters import CATEGORIES, validate_traits
 from .asset_presets import ASSET_CATEGORIES, validate_choices, asset_prompt, preview_images
-from . import video
+from . import video, final_versions, video_upscale, recavsr, recavsr_setup
+from . import audio_studio
 from .model_install import import_video_file
 from . import model_downloads, engine_config, engine_connection
 from . import character_swap, reference_uploads, motion_reference, audio_reference, project_cover, edit_presets, rtx_upscale
 from . import app_control, node_setup, sequence, examples, timeline, swap_cuts, swap_people
 from .paths import DATA_ROOT
+from . import generation_failsafe
 
 ROOT = Path(__file__).resolve().parent.parent
 LOG = logging.getLogger('openframe')
@@ -84,13 +86,16 @@ class Studio:
         self.store = Store()
         self.sequence_exports = sequence.Exporter(self.store)
         self.queue = asyncio.Queue()
+        self.failsafe = generation_failsafe.Failsafe()
         self.progress = {}
         self.provider = None
         self.queue_serial = 0
         self.audio_locks = {}
+        self.audio_studio_lock = asyncio.Lock()
         self.upscale_locks = {}
         self.model_downloads = model_downloads.ModelDownloads()
         self.node_setup = node_setup.NodeSetup(self)
+        self.recavsr_setup = recavsr_setup.Setup(self)
 
     async def nodes(self):
         base = os.environ.get('OPENFRAME_COMFY_URL', 'http://127.0.0.1:8188')
@@ -118,6 +123,8 @@ class Studio:
             shot = self.store.shot(project, shot_id)
             draft = next(d for d in shot['drafts'] if d['id'] == draft_id)
             async def update(**changes):
+                if self.failsafe.active:
+                    self.failsafe.active.observe(changes)
                 # Re-read to preserve edits/approvals made while a job is running.
                 current = self.store.load(project_id)
                 current_shot = self.store.shot(current, shot_id)
@@ -139,40 +146,71 @@ class Studio:
                         current_draft['cancel_requested'] = False
                     self.store.save(current)
                 self.progress[draft_id] = {**self.progress.get(draft_id, {}), **changes}
-                durable = {k: v for k, v in changes.items() if k in ('job_id', 'status', 'error', 'enhanced_prompt', 'full_prompt', 'prompt_note', 'enhancer_output', 'applied_output_audio_id', 'audio_applied_at', 'swap_segments')}
+                durable = {k: v for k, v in changes.items() if k in ('job_id', 'status', 'error', 'enhanced_prompt', 'full_prompt', 'prompt_note', 'enhancer_output', 'applied_output_audio_id', 'audio_applied_at', 'swap_segments', 'draft_latents', 'latent_cache_error', 'finalization', 'generation_clock', 'timeout_minutes')}
                 if any(current_draft.get(k) != v for k, v in durable.items()):
                     current_draft.update(durable)
                     self.store.save(current)
                     if changes.get('status') == 'succeeded':
                         sync_asset_studies(self.store, current)
             try:
-                if draft['status'] == 'cancelled':
+                if draft['status'] not in ACTIVE:
                     continue
-                target = self.store.file(project_id, draft['file'])
-                target.parent.mkdir(parents=True, exist_ok=True)
-                graph_path = self.store.file(project_id, draft['workflow'])
-                graph = json.loads(graph_path.read_text(encoding='utf-8'))
-                await update(status='submitting' if not draft.get('job_id') else 'running')
-                if draft.get('swap_segments'):
-                    await swap_cuts.generate(self, project_id, shot_id, draft, update)
+                async with self.failsafe.watch(draft):
+                    if draft.get('settings', {}).get('studio_app') == audio_studio.APP:
+                        await audio_studio.generate(self, project_id, shot_id, draft, update)
+                        continue
+                    if draft.get('finalization',{}).get('status') in ACTIVE:
+                        await final_versions.generate(self,project_id,shot_id,draft,update)
+                        continue
+                    target = self.store.file(project_id, draft['file'])
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    graph_path = self.store.file(project_id, draft['workflow'])
+                    graph = json.loads(graph_path.read_text(encoding='utf-8'))
+                    await update(status='submitting' if not draft.get('job_id') else 'running')
+                    if draft.get('swap_segments'):
+                        await swap_cuts.generate(self, project_id, shot_id, draft, update)
+                    else:
+                        await self.provider.generate(graph, target, update, draft.get('job_id'))
+                    if not draft.get('swap_segments') and draft.get('settings', {}).get('studio_app') == character_swap.APP:
+                        await update(status='downloading', stage='Restoring source audio', sampling=False)
+                        await character_swap.finish(target, self.store.file(project_id, draft['settings']['swap_prepared']['file']), draft['settings'])
+                    if draft.get('settings', {}).get('output_audio_id'):
+                        await update(status='downloading', stage='Applying final audio', sampling=False)
+                        ref = draft['settings']['output_audio']
+                        await audio_reference.replace_soundtrack(target, self.store.file(project_id, ref['file']))
+                        await update(applied_output_audio_id=ref['id'], audio_applied_at=now())
+                    await update(status='succeeded', progress=1)
+            except generation_failsafe.LimitReached as exc:
+                reason = str(exc)
+                LOG.warning('%s Take %s, job %s', reason, draft_id, exc.job_id)
+                self.progress[draft_id] = dict(stage='Time limit reached · Stopping generation', sampling=False)
+                confirmed = False
+                if exc.job_id:
+                    try:
+                        async with asyncio.timeout(35):
+                            stop = getattr(self.provider, 'cancel_expired', self.provider.cancel)
+                            await stop(exc.job_id)
+                        confirmed = True
+                    except Exception:
+                        LOG.exception('Could not confirm cancellation of %s', exc.job_id)
+                if not confirmed:
+                    reason += ' Stop unconfirmed. Check the ComfyUI queue.'
+                status = 'cancelled' if confirmed else 'failed'
+                if draft.get('finalization', {}).get('status') in ACTIVE:
+                    final_versions.fail(self, project_id, shot_id, draft_id, reason, status)
                 else:
-                    await self.provider.generate(graph, target, update, draft.get('job_id'))
-                if not draft.get('swap_segments') and draft.get('settings', {}).get('studio_app') == character_swap.APP:
-                    await update(status='downloading', stage='Restoring source audio', sampling=False)
-                    await character_swap.finish(target, self.store.file(project_id, draft['settings']['swap_prepared']['file']), draft['settings'])
-                if draft.get('settings', {}).get('output_audio_id'):
-                    await update(status='downloading', stage='Applying final audio', sampling=False)
-                    ref = draft['settings']['output_audio']
-                    await audio_reference.replace_soundtrack(target, self.store.file(project_id, ref['file']))
-                    await update(applied_output_audio_id=ref['id'], audio_applied_at=now())
-                await update(status='succeeded', progress=1)
+                    await update(status=status, error=reason, stage=reason, timeout_minutes=exc.minutes)
             except GenerationCancelled:
-                await update(status='cancelled', stage='Cancelled')
+                if draft.get('finalization',{}).get('status') in ACTIVE:
+                    final_versions.fail(self,project_id,shot_id,draft_id,'Final version cancelled.','cancelled')
+                else:await update(status='cancelled', stage='Cancelled')
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 LOG.exception('Generation failed')
-                await update(status='failed', error=str(exc) or type(exc).__name__)
+                if draft.get('finalization',{}).get('status') in ACTIVE:
+                    final_versions.fail(self,project_id,shot_id,draft_id,str(exc) or type(exc).__name__)
+                else:await update(status='failed', error=str(exc) or type(exc).__name__)
             finally:
                 self.queue.task_done()
 
@@ -185,7 +223,7 @@ class Studio:
                     self.queue_serial = max(self.queue_serial, d.get('queue_order', 0))
                     if d['status'] not in ACTIVE:
                         continue
-                    if d['status'] != 'queued' and not d.get('job_id') and not d.get('swap_segments'):
+                    if d['status'] != 'queued' and not d.get('job_id') and not d.get('swap_segments') and not d.get('finalization'):
                         d.update(status='failed', error='Submission was interrupted. Check the ComfyUI queue before regenerating.')
                         changed = True
                     else:
@@ -210,6 +248,7 @@ class Studio:
         await asyncio.gather(worker, return_exceptions=True)
         await self.people.close()
         await self.sequence_exports.close()
+        await self.recavsr_setup.close()
         await self.node_setup.close()
         await self.provider.close()
         await self.model_downloads.close()
@@ -273,6 +312,10 @@ class Studio:
             return web.json_response(dict(cancelled=True))
         if draft['status'] not in ACTIVE:
             raise ValueError('This take has already finished.')
+        if draft.get('settings', {}).get('studio_app') == audio_studio.APP and self.progress.get(draft['id'], {}).get('audio_postprocess'):
+            draft['cancel_requested'] = True
+            self.store.save(p)
+            return web.json_response(dict(cancelled=False, cancel_requested=True))
         if draft.get('job_id') or draft['status'] != 'queued':
             draft['cancel_requested'] = True
             self.store.save(p)
@@ -288,6 +331,9 @@ class Studio:
                 current=self.store.load(p['id']);s=self.store.shot(current,shot['id'])
                 d=next(d for d in s['drafts'] if d['id']==draft['id']);d['cancel_sent']=True;self.store.save(current)
             return web.json_response(dict(cancelled=False, cancel_requested=True))
+        if draft.get('finalization',{}).get('status') in ACTIVE:
+            final_versions.fail(self,p['id'],shot['id'],draft['id'],'Final version cancelled.','cancelled')
+            return web.json_response(dict(cancelled=True))
         draft['status'] = 'cancelled'
         self.progress[draft['id']] = dict(status='cancelled')
         self.store.save(p)
@@ -308,7 +354,7 @@ class Studio:
                 online = True
         except Exception as exc:
             detail = str(exc)
-        return web.json_response(dict(second_take=dict(max_references=character_swap.MAX_REFERENCES,prompt_tail=character_swap.PROMPT_TAIL,modes=character_swap.modes()),hardware=engine_config.hardware(getattr(self,'engine_system_stats',{})),rtx_upscale=rtx_upscale.availability(nodes, devices), styles=list(STYLE), cameras=CAMERAS, ratios=list(RATIOS), lenses=list(OPTICS), lighting=list(LIGHTING), films=list(FILM), grades=list(GRADE), lens_types=list(LENS_TYPES), sensors=list(SENSORS), focal_lengths=FOCAL_LENGTHS, light_colors=list(LIGHT_COLORS), palettes=PALETTES, film_palettes=FILM_PALETTES, f_stops=F_STOPS, legacy_camera_defaults={key: legacy_camera({'lens': key}) for key in OPTICS},
+        return web.json_response(dict(second_take=dict(max_references=character_swap.MAX_REFERENCES,prompt_tail=character_swap.PROMPT_TAIL,modes=character_swap.modes()),hardware=engine_config.hardware(getattr(self,'engine_system_stats',{})),rtx_upscale=rtx_upscale.availability(nodes, devices),recavsr=recavsr.availability(nodes, devices), styles=list(STYLE), cameras=CAMERAS, ratios=list(RATIOS), lenses=list(OPTICS), lighting=list(LIGHTING), films=list(FILM), grades=list(GRADE), lens_types=list(LENS_TYPES), sensors=list(SENSORS), focal_lengths=FOCAL_LENGTHS, light_colors=list(LIGHT_COLORS), palettes=PALETTES, film_palettes=FILM_PALETTES, f_stops=F_STOPS, legacy_camera_defaults={key: legacy_camera({'lens': key}) for key in OPTICS},
             image_edit_presets=edit_presets.choices(), preset_hints={'style': STYLE, 'camera': FRAMING, 'lens_type': LENS_TYPES, 'sensor': SENSORS, 'lighting': LIGHTING, 'light_color': LIGHT_COLORS, 'film': FILM, 'grade': GRADE}, preview_generation_enabled=False, preview_images=preview_images(), asset_categories=ASSET_CATEGORIES, character_categories=CATEGORIES, enhancer=enhancer_availability(nodes, 'qwen21'), loras=lora_availability(nodes), video=video.availability(nodes, vram_total), workflows=describe(nodes), output_dir=str(self.store.root), online=online, detail=detail))
 
     async def projects(self, request):
@@ -420,7 +466,7 @@ class Studio:
         if data.get('shot_id') and not data.get('source_asset'):
             asset.update(source_shot_id=shot['id'], source_draft_id=draft['id'])
             if save_as_new and study:
-                fork_asset_study(self.store, project, study, asset, draft)
+                fork_asset_study(self.store, project, study, asset, draft, single=data.get('variant') is True)
             self.store.save(project)
         sync_asset_studies(self.store, project)
         if asset not in project['assets']:
@@ -618,6 +664,8 @@ class Studio:
             data['studio_app'] = character_swap.APP
         settings = video.settings(data) if s.get('mode') == 'video' else self.settings(data)
         settings['mode'] = s.get('mode', 'storyboard')
+        if s.get('mode')=='video':
+            for key in ('video_quality','defer_final','draft_megapixels','final_megapixels'):s.pop(key,None)
         s.update(settings)
         self.store.save(p)
         return web.json_response(s)
@@ -774,10 +822,9 @@ class Studio:
             if len(uploaded)<9 and not settings.get('swap_analysis_id') and not settings.get('swap_direction_enabled'):
                 original_cast=await swap_cuts.cast_map(self.store,p,swap_prepared)
                 swap_cast=(await self.upload_references(p,[original_cast]))[0]
+            source_video = (await self.upload_references(p, [{**settings['swap_source'], 'media_type':'video'}]))[0]
             for part in swap_parts:
-                part['uploaded'] = (await self.upload_references(p, [part]))[0]
-                if part.get('audio_file'):
-                    part['uploaded_audio'] = (await self.upload_references(p, [dict(id=part['id']+'-speech', file=part['audio_file'], media_type='audio')]))[0]
+                part['uploaded'] = {**source_video, 'start_time':part['start_time'], 'frame_count':part['frame_count']}
             uploaded_motion = swap_parts[0]['uploaded']
         elif is_video and (motion := motion_reference.resolve(p, settings)):
             uploaded_motion = (await self.upload_references(p, [{**motion, 'media_type': 'video'}]))[0]
@@ -793,11 +840,15 @@ class Studio:
         if previous := previous_batch(s):
             return result(previous)
         if is_video:
-            ready = video.availability(nodes, video_vram, settings['model_files'])['presets'][settings['video_preset']]
+            available = video.availability(nodes, video_vram, settings['model_files'])
+            if settings['pi_h3_steps']:
+                ready = available['pi_h3']['tara' if swap_prepared else 'video'][str(settings['pi_h3_steps'])]
+            else:
+                ready = available['presets'][settings['video_preset']]
             if not ready['ready']:
                 raise ValueError('; '.join(ready['missing']))
             available_loras = lora_availability(nodes)
-            for row in settings['loras']:
+            for row in for_inputs(settings['loras'], uploaded or settings.get('motion_reference_id')):
                 if row['enabled'] and row['strength'] != 0 and row['name'] not in available_loras['files']:
                     raise ValueError('LoRA not installed: ' + row['name'])
         else:
@@ -833,12 +884,16 @@ class Studio:
             draft = dict(id=uuid.uuid4().hex, queue_order=self.queue_serial, number=number, status='queued', file=stem + ('.mp4' if is_video else '.png'),
                          workflow=stem + '.workflow.json', settings=snapshot, full_prompt=prompt, created_at=now(),
                          request_id=request_id, batch_index=offset + 1, batch_count=count)
+            parent = data.get('parent_draft_id')
+            if parent and any(d['id'] == parent and d['status'] == 'succeeded' for d in s['drafts']):
+                draft['parent_draft_id'] = parent
             if swap_parts:
                 draft['swap_segments'] = []
                 for part in swap_parts:
+                    guide_audio = bool(part.get('audio_file')) if snapshot['pi_h3_steps'] else part['audio']
                     child = {**snapshot, 'duration': part['generation_frames']/24,
                              'seed': (seed+part['index']-1) % (2**53),
-                             'motion_reference': part['uploaded'], 'swap_source': {**snapshot['swap_source'], 'audio': False}}
+                             'motion_reference': part['uploaded'], 'swap_source': {**snapshot['swap_source'], 'audio': guide_audio}}
                     if part.get('uploaded_audio'):
                         child['audio_reference'] = part['uploaded_audio']
                     if settings.get('swap_analysis_id') and not settings.get('swap_direction_enabled'):
@@ -861,6 +916,8 @@ class Studio:
             workflows.append(graph)
         for draft, graph in zip(drafts, workflows):
             write_json(self.store.file(p['id'], draft['workflow']), graph)
+        if s.get('mode')=='video':
+            for key in ('video_quality','defer_final','draft_megapixels','final_megapixels'):s.pop(key,None)
         s.update(settings)
         s['drafts'].extend(drafts)
         self.store.save(p)
@@ -957,7 +1014,7 @@ class Studio:
 
     async def file(self, request):
         path = self.store.file(request.match_info['project'], request.match_info['file'])
-        if path.suffix not in ('.png', '.jpg', '.json', '.zip', '.mp4', '.otioz', '.wav'):
+        if path.suffix not in ('.png', '.jpg', '.json', '.zip', '.mp4', '.otioz', '.wav', '.flac'):
             raise web.HTTPForbidden()
         headers = {'Cache-Control': 'no-cache'}
         if request.query.get('download') == '1':
@@ -979,11 +1036,23 @@ def create_app(shutdown_event=None):
     app.router.add_get('/api/models/downloads', model_downloads.status)
     app.router.add_post('/api/models/downloads', model_downloads.start)
     app.router.add_post('/api/models/downloads/{model}/cancel', model_downloads.cancel)
+    from . import studio_library
+    app.router.add_get('/api/studio/library', studio_library.library)
+    app.router.add_post('/api/studio/library', studio_library.library)
     app.router.add_get('/api/config', studio.config)
+    app.router.add_get('/api/audio', audio_studio.session)
+    app.router.add_get('/api/audio/capabilities', audio_studio.capabilities)
+    app.router.add_post('/api/audio/media/{kind:source|voice}', audio_studio.upload)
+    app.router.add_post('/api/audio/generate', audio_studio.enqueue)
+    app.router.add_post('/api/audio/takes/{take}/use-voice', audio_studio.use_voice)
     app.router.add_get('/api/engine', engine_connection.describe)
     app.router.add_get('/api/engine/nodes', node_setup.describe)
     app.router.add_put('/api/engine/nodes', node_setup.save)
     app.router.add_post('/api/engine/nodes/install', node_setup.install)
+    app.router.add_get('/api/engine/recavsr', recavsr_setup.describe)
+    app.router.add_post('/api/engine/recavsr/install', recavsr_setup.install)
+    app.router.add_get('/api/engine/failsafe', generation_failsafe.preferences)
+    app.router.add_put('/api/engine/failsafe', generation_failsafe.preferences)
     app.router.add_get('/api/engine/discover', engine_connection.discover)
     app.router.add_post('/api/engine/test', engine_connection.probe)
     app.router.add_put('/api/engine/folders', engine_connection.save_folders)
@@ -1036,6 +1105,7 @@ def create_app(shutdown_event=None):
     app.router.add_post('/api/projects/{project}/shots/{shot}/drafts/{draft}/recover', studio.recover_completed_take)
     app.router.add_delete('/api/projects/{project}/shots/{shot}/drafts/{draft}', studio.delete_swap_take)
     app.router.add_post('/api/projects/{project}/shots/{shot}/drafts/{draft}/rtx-upscale', studio.upscale_video)
+    app.router.add_post('/api/projects/{project}/shots/{shot}/drafts/{draft}/upscale', video_upscale.enqueue)
     app.router.add_post('/api/projects/{project}/shots/{shot}/drafts/{draft}/cuts/regenerate', swap_cuts.regenerate)
     app.router.add_get('/api/projects/{project}/shots/{shot}/drafts/{draft}/cuts', swap_cuts.describe)
     app.router.add_post('/api/projects/{project}/export', studio.export)
@@ -1045,7 +1115,7 @@ def create_app(shutdown_event=None):
     async def static(request):
         return web.FileResponse(ROOT / 'web' / request.match_info.get('asset', 'index.html'))
     app.router.add_get('/', static)
-    app.router.add_get('/{asset:app.js|player.js|video.js|video-previews.js|board.js|board.css|apps.js|swap.js|swap-people.js|timeline.js|workspace-nav.js|dropdowns.js|style.css|icons.js|library.js|polish.js|polish.css|motion.js|motion.css|model-downloads.js|engine-settings.js|node-setup.js}', static)
+    app.router.add_get('/{asset:app.js|upscale-setup.js|audio.js|audio.css|player.js|video.js|video-previews.js|board.js|board.css|apps.js|swap.js|swap-people.js|timeline.js|workspace-nav.js|dropdowns.js|style.css|icons.js|library.js|polish.js|polish.css|motion.js|motion.css|model-downloads.js|engine-settings.js|node-setup.js}', static)
     app.router.add_static('/assets', ROOT / 'web/assets')
     return app
 

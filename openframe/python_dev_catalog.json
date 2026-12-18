@@ -1,0 +1,22 @@
+{
+  "3.10": {
+    "url": "https://github.com/woct0rdho/triton-windows/releases/download/v3.0.0-windows.post1/python_3.10.11_include_libs.zip",
+    "size": 333038,
+    "sha256": "aaf1a0f04137109ceaae79101183260d7f45937955e3a1b9b867fd90f41b3536"
+  },
+  "3.11": {
+    "url": "https://github.com/woct0rdho/triton-windows/releases/download/v3.0.0-windows.post1/python_3.11.9_include_libs.zip",
+    "size": 372089,
+    "sha256": "b2cc1d8e2cad23401c152d690669605d4356e12c638954d1e9231b85e1c79966"
+  },
+  "3.12": {
+    "url": "https://github.com/woct0rdho/triton-windows/releases/download/v3.0.0-windows.post1/python_3.12.7_include_libs.zip",
+    "size": 437666,
+    "sha256": "145cde69c753dd5a78f4525ef1f5cbe0f2642678fdefd9e79e2bbea1a91d80ea"
+  },
+  "3.13": {
+    "url": "https://github.com/woct0rdho/triton-windows/releases/download/v3.0.0-windows.post1/python_3.13.2_include_libs.zip",
+    "size": 555256,
+    "sha256": "e3e8c3abb17ea8de1cd2cd264ad15aae3de5eb7dc61ab37cb1a3d07f9c86238d"
+  }
+}

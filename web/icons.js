@@ -16,6 +16,7 @@
     waveform:svg('<path d="M3 10v4M7 6v12M11 3v18M15 7v10M19 5v14M23 10v4"/>'),
     mic:svg('<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/>'),
     advanced:svg('<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>'),
+    finalize:svg('<path d="M7 17 17 7M7 7h10v10"/>'),
     upscale:svg('<path d="M14 3h7v7M21 3l-9 9M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5"/>'),
     save:svg('<path d="M5 3h14v18l-7-4-7 4Z"/>'),
     download:svg('<path d="M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5"/>'),

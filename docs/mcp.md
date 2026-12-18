@@ -65,7 +65,8 @@ machine running the bridge. No firewall/router rules are changed.
 - Generate: `generate`, with an idempotent `request_id`; returns immediately.
   Completed takes have file URLs. Query status at sensible intervals.
 - Manage: `cancel_take` targets one job; `save_asset` updates the same Library
-  asset/name/history; `attach_reference` adds a role-specific image.
+  asset/name/history; `import_asset` imports a reusable Library image;
+  `attach_reference` adds a role-specific image to an asset study.
 - Vision: `view_asset` supplies an existing thumbnail to the host assistant.
   It does not generate an image or run a local vision model.
 - Memory: `release_idle_memory` requests model/cache unloading only when both
@@ -100,6 +101,18 @@ action. An external host-written prompt normally uses `prompt_enhancer: false`
 to avoid a second local rewrite. Preserve @handles; the studio maps them to
 ordered `<Picture N>` or `<imageN>` references. Never send a reference tag
 without its matching image.
+
+For a video study, pass `{"pi_h3_steps": 2}` or `{"pi_h3_steps": 4}` in
+`update_study` to select Base Pi-H3 DWD. Pass `{"pi_h3_steps": 0}` to return to
+the standard recipe for the selected family. `get_study` shows the saved
+`pi_h3_steps` and the resulting `steps`. Check local availability with
+`get_model_setup` before generating.
+
+Use `import_asset(project_id, image_path, name, kind)` to import local PNG, JPEG,
+JFIF or WebP images directly. The absolute path is on the bridge's machine.
+Choose `character` for character sheets, `location` for backgrounds, or `prop`
+for objects. Use the returned `id` in a video's `reference_ids` and mention the
+returned `handle` as `@handle` in the prompt.
 
 ## Preset-first Qwen requests
 

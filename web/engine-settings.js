@@ -1,6 +1,46 @@
 /* Paths are on the studio server, including when the browser is on another PC. */
 (()=>{
  const byId=id=>document.getElementById(id);let loaded=false;
+ // Saved separately so this remains editable while the engine is busy or offline.
+ const guard=byId('generation-failsafe'),enabled=byId('failsafe-enabled'),minutes=byId('failsafe-minutes');
+ const reset=byId('failsafe-reset'),status=byId('failsafe-status');
+ let saved=null,pending=false;
+ function paintGuard(){
+  const value=Number(minutes.value);
+  byId('failsafe-value').textContent=value+' min';
+  minutes.setAttribute('aria-valuetext',value+(value===1?' minute':' minutes'));
+  minutes.style.setProperty('--fill',((value-1)/179*100)+'%');
+  guard.dataset.off=String(!enabled.checked);
+  enabled.disabled=pending||!saved;
+  minutes.disabled=enabled.disabled||!enabled.checked;
+  reset.disabled=enabled.disabled||(value===30&&enabled.checked);
+ }
+ async function syncGuard(write=false){
+  if(pending)return;
+  pending=true;
+  const selection={enabled:enabled.checked,minutes:Number(minutes.value)};
+  paintGuard();
+  status.textContent=write?'Saving…':'Loading…';
+  status.dataset.error='false';
+  try{
+   saved=await api('/engine/failsafe',write?'PUT':'GET',write?selection:undefined);
+   status.textContent=(write?'Saved · ':'')+(saved.enabled?'Active per generation':'Failsafe off');
+  }catch(error){
+   status.dataset.error='true';
+   status.textContent=write?'Could not save. Previous limit restored.':'Restart Director’s Cut to load the failsafe.';
+  }finally{
+   if(saved){enabled.checked=saved.enabled;minutes.value=String(saved.minutes);}
+   pending=false;paintGuard();
+  }
+ }
+ minutes.oninput=paintGuard;
+ minutes.onchange=enabled.onchange=()=>syncGuard(true);
+ reset.onclick=()=>{enabled.checked=true;minutes.value='30';syncGuard(true);};
+ const connection=byId('connection-settings'),dialog=byId('models-dialog');
+ const loadGuard=()=>{if(dialog.open&&!connection.hidden)syncGuard();};
+ const observeGuard=new MutationObserver(loadGuard);
+ observeGuard.observe(connection,{attributes:true,attributeFilter:['hidden']});
+ observeGuard.observe(dialog,{attributes:true,attributeFilter:['open']});
  function message(text,error=false){const el=byId('engine-connection-status');el.textContent=text;el.dataset.error=String(error);}
  function form(settings){
   for(const key of ['comfy_url','comfy_root','models_dir','proxy_url'])byId('engine-'+key).value=settings[key]||'';

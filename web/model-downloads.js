@@ -89,9 +89,7 @@
   }catch{}
  }
  const swapFiles=new Map([
-  ['minimax_h3_motion_transfer_tara_v1.0_ref2va.safetensors','h3-motion-transfer-tara'],
-  ['h3_character_swap_v1.5.safetensors','h3-character-swap-v15'],
-  ['minimax_h3_character_swap_v1.1_ref2va_fro.safetensors','h3-character-swap-v11']]);
+  ['minimax_h3_motion_transfer_tara_v1.0_ref2va.safetensors','h3-motion-transfer-tara']]);
  const swapAttempts=new Set(),swapRequests=new Map();
  function swapStatus(file=window.DirectorSwap?.loraName||swapFiles.keys().next().value){const id=swapFiles.get(basename(file)),model=catalog.models.find(m=>m.id===id),job=jobs.find(j=>j.id===id),listed=(config?.video?.loras?.files||[]).some(f=>basename(f)===basename(file));return {installed:Boolean(listed||model?.installed||job?.status==='installed'),model,job,error:job?.error||model?.download_error||''};}
  async function ensureSwap(retry=false,file=window.DirectorSwap?.loraName||swapFiles.keys().next().value){

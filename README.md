@@ -6,6 +6,12 @@
 
 Create characters, props and locations, then bring them together in reference-driven video. Director’s Cut connects to your own ComfyUI and uses **Qwen-Image 2.1**, **MiniMax H3 REF2VA** and the official **Comfy SDK**.
 
+## Latest source
+
+[Download the current source](https://github.com/leonardofrito/Directors-Cut/archive/refs/heads/main.zip) for the updated studio, asset folders, Motion, Audio, Pi-H3, upscale options and MCP tools. Extract the ZIP and run setup.bat on Windows or bash setup.sh on macOS/Linux. The packaged downloads below are the older rc.9 release.
+
+Settings > Connection > Generation failsafe defaults to 30 minutes per generation. Set a limit from 1 to 180 minutes. Waiting in the queue does not count. Keep the studio server running. If cancellation cannot be confirmed, check the ComfyUI queue.
+
 ## Download
 
 [**Download for Windows — 0.1.0-rc.9**](https://github.com/leonardofrito/Directors-Cut/releases/download/v0.1.0-rc.9/DirectorsCut-0.1.0-rc.9-windows-x64.exe) · [All release files](https://github.com/leonardofrito/Directors-Cut/releases/tag/v0.1.0-rc.9)

@@ -11,13 +11,15 @@ from .sequence import probe
 VERSION = 1
 
 def set_sampler_seed(graph,seed):
-    targets=[n for n in graph.values() if n.get('class_type')=='SelfLiftH3Sampler']
-    key='seed'
-    if not targets:
-        targets=[n for n in graph.values() if n.get('class_type')=='RandomNoise'];key='noise_seed'
-    if not targets:
-        raise ValueError('This saved workflow has no supported seed sampler. Choose a SelfLift or standard H3 take.')
-    for node in targets:node['inputs'][key]=seed
+    changed=False
+    for node in graph.values():
+        if node.get('class_type')=='SelfLiftH3Sampler':
+            node['inputs']['seed']=seed;changed=True
+        elif node.get('class_type')=='RandomNoise':
+            node['inputs']['noise_seed']=seed;changed=True
+    if not changed:
+        raise ValueError('This saved workflow has no supported seed sampler.')
+
 
 def family_id(draft, drafts):
     seen=set()
@@ -76,6 +78,7 @@ def remove_legacy_environment(graph,index):
 
 def cut_prompt(graph):
     value=graph.get('136',{}).get('inputs',{}).get('prompt','')
+    if 'dc_tara_request' in graph:return graph['dc_tara_request']['inputs']['value']
     if isinstance(value,str):return value
     return graph.get('dc_swap_compact_prompt',{}).get('inputs',{}).get('string_b') or graph.get('dc_swap_bg_full',{}).get('inputs',{}).get('string_a','')
 
@@ -90,6 +93,7 @@ async def describe(request):
         variants={}
         for candidate in shot['drafts']:
             if candidate.get('deleted_at') or not candidate.get('swap_segments') or family_id(candidate,drafts)!=root:continue
+            if candidate.get('postprocess',{}).get('type','').endswith('-upscale') != draft.get('postprocess',{}).get('type','').endswith('-upscale'):continue
             other=next((p for p in candidate['swap_segments'] if p['index']==part['index']),None)
             if other and other.get('status')!='succeeded':other={**other,'status':candidate['status']}
             if not other or (other['start_frame'],other['end_frame'])!=(part['start_frame'],part['end_frame']):continue
@@ -104,27 +108,39 @@ async def describe(request):
 def rebuild_cut_recipe(graph, saved, engine, seed, prefix, nodes):
     """Change the recipe while retaining this cut's uploaded conditioning media."""
     from . import video
-    if not isinstance(engine,dict) or set(engine)-{'video_preset','model_files','selflift','swap_mode'}:
+    if not isinstance(engine,dict) or set(engine)-{'video_preset','model_files','selflift','swap_mode','pi_h3_steps','video_quality','draft_megapixels','final_megapixels','megapixels'}:
         raise ValueError('Invalid cut engine settings.')
-    snapshot={**saved,**engine,'seed':seed,'prompt_enhancer':False}
+    snapshot={**saved,**engine,'seed':seed}
+    for key in ('video_quality','defer_final','draft_megapixels','final_megapixels'):snapshot.pop(key,None)
     checked=video.settings(snapshot)
-    snapshot.update({key:checked[key] for key in ('video_preset','model_files','model_format','selflift','swap_mode') if key in checked})
+    recipe = {key:checked[key] for key in ('video_preset','model_files','model_format','selflift','swap_mode','pi_h3_steps','steps','prompt_enhancer','video_quality','draft_megapixels','final_megapixels','megapixels') if key in checked}
+    if checked['pi_h3_steps']:
+        readiness = video.pi_h3_readiness(nodes, True, True, checked['pi_h3_steps'])
+        if not readiness['ready']:
+            raise ValueError('; '.join(readiness['missing']))
+    snapshot.update(recipe)
     encoder=graph['136']['inputs']
     refs=[]
     for key in sorted((k for k in encoder if k.startswith('ref_images.ref_image_')),key=lambda k:int(k.rsplit('_',1)[1])):
         node=graph[encoder[key][0]]
+        if node['class_type']=='ResizeImageMaskNode':node=graph[node['inputs']['input'][0]]
         refs.append({'comfy_image':node['inputs']['image']})
+    source = snapshot.get('swap_source', {})
+    has_audio = bool(encoder.get('ref_video_audios.ref_video_audio_0') or (checked['pi_h3_steps'] and source.get('audio')))
     snapshot.update(studio_app='second-take',references=refs,prompt=cut_prompt(graph),
-                    duration=encoder['length']/24,swap_source={**snapshot.get('swap_source',{}),'audio':False})
+                    duration=encoder['length']/24,swap_source={**source,'audio':has_audio})
     if 'dc_motion_video' not in graph:raise ValueError('This cut has no saved source video. Generate a new swap first.')
-    snapshot['motion_reference']={'comfy_image':graph['dc_motion_video']['inputs']['file']}
+    loader=graph['dc_motion_video']['inputs']
+    snapshot['motion_reference']={'comfy_image':loader.get('file',loader.get('video'))}
+    if graph['dc_motion_video']['class_type']=='VHS_LoadVideoFFmpeg':
+        snapshot['motion_reference'].update(start_time=loader['start_time'],frame_count=loader['frame_load_cap'])
     snapshot.pop('audio_reference',None)
     if 'dc_speech_audio' in graph:snapshot['audio_reference']={'comfy_image':graph['dc_speech_audio']['inputs']['audio']}
     result,_=video.build_graph(snapshot,prefix,nodes)
     # Keep exact cut geometry and padded frame count when changing only the engine.
     for key in ('width','height','length'):
-        if key in encoder:result['136']['inputs'][key]=encoder[key]
-    return result,{key:checked[key] for key in ('video_preset','model_files','model_format','selflift','swap_mode') if key in checked}
+        if key in encoder and (key=='length' or not any(k in engine for k in ('draft_megapixels','final_megapixels','megapixels'))):result['136']['inputs'][key]=encoder[key]
+    return result, recipe
 
 
 async def regenerate(request):
@@ -151,7 +167,7 @@ async def regenerate(request):
         if part['status']!='succeeded' or (part['start_frame'],part['end_frame'])!=(parts[i-1]['start_frame'],parts[i-1]['end_frame']):raise ValueError('This cut version is not ready.')
         parts[i-1]=copy.deepcopy(part);parts[i-1]['revision_id']=revision_id(candidate,i,drafts)
     finishing=data.get('finish') is True
-    if not finishing and source.get('postprocess',{}).get('type')=='rtx-upscale':raise ValueError('Regenerate the original swap, then upscale its cuts again.')
+    if source.get('postprocess',{}).get('type') in ('rtx-upscale','recavsr-upscale'):raise ValueError('Regenerate the original swap, then upscale its cuts again.')
     if not finishing and (type(index) is not int or not 1<=index<=len(parts)):raise ValueError('Choose a valid cut.')
     single_test=data.get('single_cut_test') is True
     if single_test and (finishing or index!=1):raise ValueError('The isolated test uses the opening cut only.')
@@ -184,8 +200,11 @@ async def regenerate(request):
             if removed is not None:remove_legacy_environment(graph,removed)
             if i==index and not finishing:
                 part['revision_id']=draft['id']
+                part.pop('draft_latents',None)
+                part.pop('latent_cache_error',None)
                 set_sampler_seed(graph,seed)
                 if prompt is not None:
+                    if 'dc_tara_request' in graph:graph['dc_tara_request']['inputs']['value']=prompt
                     if 'dc_swap_compact_prompt' in graph:
                         graph['dc_swap_compact_prompt']['inputs']['string_b']=prompt
                     elif 'dc_swap_bg_full' in graph:
@@ -194,7 +213,10 @@ async def regenerate(request):
                     else:graph['136']['inputs']['prompt']=prompt
                     part['prompt']=prompt
                 # Old saved workflows must not retain the automatic vision captions.
-                graph['136']['inputs']['prompt']=prompt or cut_prompt(graph)
+                if 'dc_pi_prompt' in graph:
+                    graph['136']['inputs']['prompt']=['dc_pi_prompt',0]
+                else:
+                    graph['136']['inputs']['prompt']=prompt or cut_prompt(graph)
                 for key in list(graph):
                     if key.startswith('dc_swap_look_') or key in ('dc_swap_compact_prompt','dc_enhanced_preview'):
                         del graph[key]
@@ -266,6 +288,13 @@ async def prepare_parts(store, project, prepared, settings=None):
         key=path.stem+f'-cuts{VERSION}-{a}-{b}'
         relative=f'references/swap/{key}.mp4'
         target=store.file(project['id'],relative)
+        if settings is not None:
+            source=settings['swap_source']
+            result.append(dict(id=key,index=index+1,start_frame=a,end_frame=b,frames=frames,
+                generation_frames=generation,mask_file=None,audio_file=None,file=source['file'],
+                start_time=settings['swap_start']+a/24,frame_count=frames,
+                duration=generation/24,fps=24,media_type='video',audio=bool(source.get('audio'))))
+            continue
         if not target.is_file():
             temporary=target.with_name(target.stem+'.'+uuid.uuid4().hex+'.preparing.mp4')
             try:
@@ -353,6 +382,8 @@ async def generate(studio,project_id,shot_id,draft,update):
         async def part_update(**changes):
             if changes.get('job_id'):part['job_id']=changes['job_id']
             if changes.get('full_prompt'):part['executed_prompt']=changes['full_prompt']
+            if changes.get('draft_latents'):part['draft_latents']=changes.pop('draft_latents')
+            if changes.get('latent_cache_error'):part['latent_cache_error']=changes.pop('latent_cache_error')
             changes['swap_segments']=parts
             changes['segment_number']=i+1;changes['segment_count']=len(parts)
             if 'stage' in changes:changes['stage']=f'Part {i+1}/{len(parts)} · '+changes['stage']

@@ -3,6 +3,7 @@ import asyncio
 import math
 from datetime import datetime, timezone
 import os
+from urllib.parse import quote
 
 from comfy_sdk import AsyncComfy
 from comfy_sdk.events import Progress
@@ -11,7 +12,7 @@ from .assets import reference_prompt, storyboard_reference_direction
 from .asset_presets import asset_prompt
 from .edit_presets import prompt as edit_prompt
 from .characters import character_render_direction
-from .loras import attach_loras
+from .loras import attach_loras, for_inputs
 
 from .presets import aperture_prompt, STYLE, CAMERAS, RATIOS, OPTICS, LIGHTING, FILM, GRADE, FRAMING, LENS_TYPES, SENSORS, LIGHT_COLORS
 from .enhancer import attach, usable_caption
@@ -107,7 +108,7 @@ def build_graph(settings, prefix, nodes=None):
     graph[item['output']]['inputs']['filename_prefix'] = prefix
     if nodes is not None:
         graph = select_models(graph, item, settings.get('model_format', 'standard'), settings.get('model_files', {}), nodes)
-    attach_loras(graph, settings.get('loras', []), nodes)
+    attach_loras(graph, for_inputs(settings.get('loras', []), settings.get('references'), settings.get('edit_source')), nodes)
     attach_references(graph, item, settings.get('references', []))
     # Match reference conditioning to the selected generation size too.
     for node in graph.values():
@@ -166,6 +167,68 @@ class ComfyProvider:
     async def cancel(self, job_id):
         job = await self.client.jobs.get(job_id)
         await job.cancel()
+        return job.status
+
+    async def cancel_expired(self, job_id):
+        # A broken SDK proxy must not prevent stopping the exact ComfyUI job.
+        try:
+            async with asyncio.timeout(5):
+                status = await self.cancel(job_id)
+                if status in ('canceled', 'cancelled', 'succeeded', 'failed'):
+                    return
+        except Exception:
+            pass  # Check the engine directly, including after a lost cancel response.
+        base = os.environ.get('OPENFRAME_COMFY_URL', 'http://127.0.0.1:8188').rstrip('/')
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=4)) as session:
+            for attempt in range(10):
+                try:
+                    async with session.get(base + '/queue') as response:
+                        response.raise_for_status()
+                        queue = await response.json()
+                    jobs = queue['queue_running'] + queue['queue_pending']
+                    if not any(row[1] == job_id for row in jobs):
+                        return
+                    if attempt % 3 == 0:
+                        # Never use a global interrupt or clear another user's queue.
+                        url = base + '/api/jobs/' + quote(job_id, safe='') + '/cancel'
+                        async with session.post(url) as response:
+                            response.raise_for_status()
+                except (aiohttp.ClientError, TimeoutError, ValueError, KeyError, IndexError):
+                    if attempt == 9:
+                        raise
+                await asyncio.sleep(2)
+        raise RuntimeError('ComfyUI has not confirmed the stop.')
+
+    async def cache_draft_latents(self, graph, job_id, target, update):
+        """Keep portable video/audio tensors beside the app's saved draft media."""
+        if 'dc_draft_video_latent' not in graph:
+            return
+        base = os.environ.get('OPENFRAME_COMFY_URL', 'http://127.0.0.1:8188')
+        files = {}
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=300)) as session:
+                async with session.get(base + '/history/' + job_id) as response:
+                    response.raise_for_status()
+                    history = (await response.json())[job_id]['outputs']
+                for kind in ('video', 'audio'):
+                    locator = history['dc_draft_' + kind + '_latent']['latents'][0]
+                    path = target.with_suffix('.' + kind + '.latent')
+                    temporary = path.with_suffix('.latent.tmp')
+                    try:
+                        async with session.get(base + '/view', params={
+                            key: locator[key] for key in ('filename', 'subfolder', 'type')}) as response:
+                            response.raise_for_status()
+                            with temporary.open('wb') as output:
+                                async for chunk in response.content.iter_chunked(1024 * 1024):
+                                    output.write(chunk)
+                        temporary.replace(path)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+                    files[kind] = path.name
+            await update(draft_latents=files)
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError, KeyError, IndexError, TypeError) as exc:
+            # A finished video remains usable; older/missing caches can be encoded from its MP4.
+            await update(latent_cache_error='Draft tensor cache unavailable: ' + type(exc).__name__)
 
     async def generate(self, graph, target, update, existing_id=None):
         job = await retry_job_transport(lambda: self.client.jobs.get(existing_id), update) if existing_id else await self.client.submit(self.client.workflows.from_json(graph))
@@ -192,11 +255,13 @@ class ComfyProvider:
                 raise GenerationCancelled()
             if job.status != 'succeeded':
                 raise RuntimeError(f'ComfyUI {job.status}: {job.error}')
-            output_id = next(k for k, n in graph.items() if n['class_type'] in ('SaveImage', 'SaveVideo'))
+            output_id = next(k for k, n in graph.items() if n['class_type'] in (
+                'SaveImage', 'SaveVideo', 'SaveAudio', 'SaveAudioAdvanced', 'SaveQwen3TTSAudio', 'SaveFasterQwen3TTSAudio'))
             outputs = job.get_outputs(output_id)
             if not outputs:
                 raise RuntimeError('ComfyUI completed without a downloadable output.')
             await retry_job_transport(lambda: outputs[0].to_file(target), update, downloading=True)
+            await self.cache_draft_latents(graph, job.id, target, update)
             if 'dc_enhanced_preview' in graph:
                 # The local proxy exposes file assets; text previews live in ComfyUI history.
                 try:

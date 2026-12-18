@@ -64,8 +64,8 @@ def stage():
     for item in catalogs:
         source=ROOT/'workflows'/item['graph'];target=STAGE/'workflows'/item['graph'];target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(source,target)
     (STAGE/'workflows/catalog.json').write_text(json.dumps(catalogs,indent=2),encoding='utf-8')
-    from openframe.video import PRESETS,TARA_PRESETS
-    active_video=set(PRESETS.values())|set(TARA_PRESETS.values())|{'rtx-upscale.api.json','fasth3-pdd-loader.patch'}
+    from openframe.video import PRESETS,TARA_PRESETS,PI_H3_PRESETS
+    active_video=set(PI_H3_PRESETS.values())|set(PRESETS.values())|set(TARA_PRESETS.values())|{'rtx-upscale.api.json','fasth3-pdd-loader.patch'}
     for path in (ROOT/'workflows/video').iterdir():
         if path.name in active_video:
             target=STAGE/'workflows/video'/path.name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(path,target)
@@ -74,6 +74,7 @@ def stage():
         target=STAGE/'docs/prompt-guides'/path.name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(path,target)
     (STAGE/'openframe').mkdir(exist_ok=True);shutil.copy2(ROOT/'openframe/model_download_catalog.json',STAGE/'openframe/model_download_catalog.json')
     shutil.copy2(ROOT/'openframe/node_catalog.json',STAGE/'openframe/node_catalog.json')
+    shutil.copy2(ROOT/'openframe/python_dev_catalog.json',STAGE/'openframe/python_dev_catalog.json')
     # Generate platform icons from the existing approved PNG; no new image generation.
     for name in ('model-licenses.md','MiniMax-H3-LICENSE.txt'):
         target=STAGE/'docs'/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(ROOT/'docs'/name,target)
